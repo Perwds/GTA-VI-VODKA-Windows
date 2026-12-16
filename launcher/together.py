@@ -202,8 +202,28 @@ def problem(state, base):
     return ""
 
 
+def stop_stray_servers(base):
+    """Ends ReVIved-MP servers this launcher started earlier and lost track of
+    (the launcher restarted, say after an update): they hold port 7777."""
+    try:
+        if WINDOWS:
+            subprocess.run(["taskkill", "/F", "/IM", "revived-server.exe"], capture_output=True,
+                           timeout=10, creationflags=NO_WINDOW)
+        else:
+            ours = str(Path(base).resolve())
+            out = subprocess.run(["ps", "-eo", "pid=,args="], capture_output=True, text=True, timeout=5).stdout
+            for line in out.splitlines():
+                pid, _, args = line.strip().partition(" ")
+                if args.startswith(ours) and "/revived-server" in args.split(" ")[0]:
+                    os.kill(int(pid), 15)
+        time.sleep(0.5)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+
+
 def start_server(state, base):
     """Starts the host's server (UDP 7777 on every address of this PC)."""
+    stop_stray_servers(base)
     s = settings(state)
     have = installed(base)
     exe = Path(base) / have["server"]
