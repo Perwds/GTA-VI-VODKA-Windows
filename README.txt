@@ -50,6 +50,11 @@ In the launcher
     same home network or join the same VPN (Tailscale, ZeroTier, Radmin or
     Hamachi). Windows may ask to let revived-server.exe through the
     firewall: allow it.
+    Story: missions themselves aren't shared, but with "Follow the host's
+    story" (on by default) the joining player's PLAY loads the host's latest
+    save first (their own is backed up), so you're both at the same mission:
+    one plays it, the other rides along (F8 > Players, F6 takes a seat in
+    their car). The host's launcher shares it on TCP port 7778.
   - Mods: Get mods, tick the ones you want, PLAY copies them in.
   - More > "Start the game when the launcher opens".
 

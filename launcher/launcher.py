@@ -35,7 +35,7 @@ import ui
 WINDOWS = sys.platform == "win32"
 NO_WINDOW = 0x08000000 if WINDOWS else 0  # CREATE_NO_WINDOW
 
-VERSION = "1.3.1"  # Raise it with each release on GitHub (Perwds/GTA-VI-VODKA-Windows).
+VERSION = "1.4.0"  # Raise it with each release on GitHub (Perwds/GTA-VI-VODKA-Windows).
 HOME = Path.home()
 ROOT = Path(__file__).resolve().parent
 LIBRARY = ROOT / "library"
@@ -387,6 +387,7 @@ class App:
         adopt_existing(self.state)
         self.proc = None
         self.server = None
+        self.story_share = None
         root.title(f"GTA VI Launcher {VERSION}")
         root.geometry("560x600")
         root.minsize(460, 460)
@@ -518,6 +519,7 @@ class App:
         """Checks this PC, then starts the game at once when asked to; else
         offers new downloads."""
         self.tune()
+        self.share_story()
         self.check_update(then=self.after_update_check)
 
     def after_update_check(self):
@@ -987,6 +989,8 @@ class App:
                 return
             env.update(together.client_env(self.state, REVIVED, engine["mods"]))
             larp_args = ["--console", "series-s"]  # What ReVIved-MP is tested with.
+            if mode == "join" and together.settings(self.state)["story"]:
+                self.follow_host_story(engine)
         if WINDOWS:
             game_exe = game
             if game.is_dir():
@@ -1032,6 +1036,7 @@ class App:
                 messagebox.showerror("Play together", "The server stopped at once (is port 7777 in use?). "
                                      f"See its log in:\n{REVIVED / 'server-logs'}")
                 return
+        self.share_story()
         if mode != "off":
             note += ", hosting" if mode == "host" else f", joining {together.settings(self.state)['host']}"
         self.remember()
@@ -1158,6 +1163,46 @@ class App:
                     return clean[-500:]
         return ""
 
+    def share_story(self):
+        """Host mode: serves this PC's save to joining players' launchers."""
+        t = together.settings(self.state)
+        if self.story_share and (t["mode"] != "host" or not t["story"]):
+            self.story_share.stop()
+            self.story_share = None
+        if t["mode"] == "host" and t["story"] and not self.story_share:
+            try:
+                self.story_share = together.StoryShare(ENGINES[self.engine.get()]["data"], t["password"], t["name"])
+            except OSError as e:
+                self.status.set(f"Could not share your story progress (TCP {together.STORY_PORT}): {e}")
+
+    def follow_host_story(self, engine):
+        """Join mode: offers to start from the host's latest save."""
+        self.status.set("Asking the host's launcher for its story progress…")
+        self.root.update()
+        info = together.host_story(self.state)
+        if not info:
+            self.status.set("Couldn't reach the host's launcher for its story progress; "
+                            "starting from your own save.")
+            return
+        if not info.get("has_save"):
+            return
+        mine = saves.describe(saves.user_dir(engine["data"]))
+        if not messagebox.askyesno("Follow the host's story",
+                                   f"Start from {info.get('host') or 'the host'}'s story progress: "
+                                   f"{info.get('story')}?\n\nYour own save ({mine}) is backed up first "
+                                   "(More > Go back to a save backup)."):
+            return
+        tmp = engine["data"].parent / ".host-save"
+        try:
+            src = together.fetch_host_save(self.state, tmp)
+            saves.load(src, engine["data"])
+            self.status.set(f"Loaded the host's story progress: {info.get('story')}. Pick Continue in the game.")
+        except (OSError, ValueError, zipfile.BadZipFile) as e:
+            messagebox.showerror("Follow the host's story", f"Could not load the host's save: {e}\n\n"
+                                 "Starting from your own save.")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def stop_server(self):
         if self.server and self.server.poll() is None:
             self.server.terminate()
@@ -1174,6 +1219,8 @@ class App:
                 return
         else:
             self.stop_server()
+        if self.story_share:
+            self.story_share.stop()
         self.root.destroy()
 
 

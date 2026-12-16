@@ -30,7 +30,8 @@ REPO = "ReVIvedMP/ReVIved-MP"
 WINDOWS = sys.platform == "win32"
 NO_WINDOW = 0x08000000 if WINDOWS else 0
 PORT = 7777
-DEFAULTS = {"mode": "off", "name": "", "host": "", "password": "", "world_sync": True}
+DEFAULTS = {"mode": "off", "name": "", "host": "", "password": "", "world_sync": True, "story": True}
+STORY_PORT = 7778  # TCP: the host's launcher hands its story save to joining players.
 
 
 class FetchError(Exception):
@@ -221,6 +222,92 @@ def stop_stray_servers(base):
         pass
 
 
+# ---- story progress: joining players start from the host's save
+def _key(password):
+    return hashlib.sha256(("gta-vi-story:" + password).encode()).hexdigest()
+
+
+class StoryShare:
+    """While hosting, serves the host's current save (zipped on each request,
+    so it is the newest) on TCP 7778 to players who know the session password."""
+
+    def __init__(self, data_dir, password, name):
+        import http.server
+        import threading
+
+        import saves
+        key, data_dir = _key(password), Path(data_dir)
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                from urllib.parse import parse_qs, urlparse
+                url = urlparse(self.path)
+                if parse_qs(url.query).get("key", [""])[0] != key:
+                    self.send_error(403)
+                    return
+                user = saves.user_dir(data_dir)
+                if url.path == "/info":
+                    body = json.dumps({"host": name, "story": saves.describe(user) if user.is_dir() else "",
+                                       "has_save": user.is_dir()}).encode()
+                    kind = "application/json"
+                elif url.path == "/save.zip" and user.is_dir():
+                    buf = io.BytesIO()
+                    saves.export_zip(data_dir, buf)
+                    body, kind = buf.getvalue(), "application/zip"
+                else:
+                    self.send_error(404)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", kind)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.httpd = http.server.ThreadingHTTPServer(("0.0.0.0", STORY_PORT), Handler)
+        self.httpd.daemon_threads = True
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def stop(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+def _story_url(state, path):
+    s = settings(state)
+    host = s["host"].strip()
+    if host.count(":") == 1:
+        host = host.split(":")[0]
+    return f"http://{host}:{STORY_PORT}{path}?key={_key(s['password'])}"
+
+
+def host_story(state):
+    """{'host', 'story', 'has_save'} from the host's launcher, or None."""
+    import urllib.request
+    try:
+        with urllib.request.urlopen(_story_url(state, "/info"), timeout=4) as r:
+            return json.loads(r.read(64 * 1024))
+    except (OSError, ValueError):
+        return None
+
+
+def fetch_host_save(state, into):
+    """Downloads the host's save and unpacks it; returns its 0009000000000001."""
+    import urllib.request
+
+    import saves
+    with urllib.request.urlopen(_story_url(state, "/save.zip"), timeout=30) as r:
+        data = r.read(64 * 2**20)
+    tmp = Path(into).with_suffix(".zip")
+    tmp.write_bytes(data)
+    try:
+        return saves.unpack_zip(tmp, into)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def start_server(state, base):
     """Starts the host's server (UDP 7777 on every address of this PC)."""
     stop_stray_servers(base)
@@ -306,6 +393,8 @@ def open_window(app, base):
     host_entry = ttk.Entry(form, textvariable=host, width=28)
     field("Session password", password, 2, show="•")
     sync_box = ttk.Checkbutton(form, text="Share traffic and pedestrians (world sync)", variable=sync)
+    story = tk.BooleanVar(value=s["story"])
+    story_box = ttk.Checkbutton(form, variable=story)
     note = tk.StringVar()
     ttk.Label(body, textvariable=note, style="Small.TLabel", wraplength=560, justify="left").pack(anchor="w", pady=(10, 0))
 
@@ -320,6 +409,8 @@ def open_window(app, base):
             host_entry.grid_remove()
         if m != "host":
             sync_box.grid_remove()
+        story_box.configure(text="Share my story progress: players who join start from my save"
+                            if m == "host" else "Follow the host's story: start from the host's save")
         if m == "off":
             note.set("PLAY starts the game on your own, as before.")
         elif m == "host":
@@ -329,7 +420,9 @@ def open_window(app, base):
                      + ". The server listens on UDP port 7777; if your friend can't connect, "
                        "allow it in your firewall.")
         else:
-            note.set("Start the game once the host's game is running. Load a save past the prologue.")
+            note.set("Start the game once the host is in. With Follow the host's story, PLAY loads the "
+                     "host's latest save first (yours is backed up), so you're both at the same mission: "
+                     "one plays it, the other rides along (F8 > Players: F6 takes a seat in their car).")
 
     for key, label in (("off", "Off"), ("join", "Join a friend"), ("host", "Host")):
         b = ttk.Button(row, text=label, command=lambda k=key: (mode.set(k), paint()))
@@ -338,6 +431,7 @@ def open_window(app, base):
     host_label.grid(row=1, column=0, sticky="w", pady=4, padx=(0, 12))
     host_entry.grid(row=1, column=1, sticky="w", pady=4)
     sync_box.grid(row=3, column=0, columnspan=2, sticky="w", pady=4)
+    story_box.grid(row=4, column=0, columnspan=2, sticky="w", pady=4)
     paint()
 
     have = installed(base)
@@ -367,9 +461,10 @@ def open_window(app, base):
             messagebox.showinfo("Play together", "Enter the host's address.", parent=win)
             return
         app.state["together"] = {"mode": m, "name": name.get().strip(), "host": host.get().strip(),
-                                 "password": password.get(), "world_sync": sync.get()}
+                                 "password": password.get(), "world_sync": sync.get(), "story": story.get()}
         app.remember()
         app.paint_together()
+        app.share_story()
 
         def close():
             if win.winfo_exists():
