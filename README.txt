@@ -39,6 +39,10 @@ In the launcher
   - Game options: resolution, Series S/X profile, skip intro, V-Sync,
     language, DLSS preset, PlayStation controller and more.
   - Foliage: Full / Less / Low, for more frames.
+  - More > Skip the prologue: starts the game from a save just past the
+    prologue (the mission "Gone Fishing"); in the game pick Continue. Your own
+    save is backed up first (More > Go back to a save backup). More > Share my
+    save / Load a save trade saves with friends.
   - Play together: one of you picks Host, the other Join a friend and types
     the host's address. Uses ReVIved-MP (github.com/ReVIvedMP/ReVIved-MP,
     GPL-3.0), downloaded the first time. You share one world; each loads

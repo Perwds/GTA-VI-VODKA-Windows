@@ -26,6 +26,7 @@ from tkinter import filedialog, messagebox, ttk
 import getmods
 import options
 import pcinfo
+import saves
 import settings_editor
 import together
 import updater
@@ -34,12 +35,14 @@ import ui
 WINDOWS = sys.platform == "win32"
 NO_WINDOW = 0x08000000 if WINDOWS else 0  # CREATE_NO_WINDOW
 
-VERSION = "1.2.0"  # Raise it with each release on GitHub (Perwds/GTA-VI-VODKA-Windows).
+VERSION = "1.3.0"  # Raise it with each release on GitHub (Perwds/GTA-VI-VODKA-Windows).
 HOME = Path.home()
 ROOT = Path(__file__).resolve().parent
 LIBRARY = ROOT / "library"
 STATE = ROOT / "launcher.json"
 RUN_LOG = ROOT / "last-run.log"
+# A save just past the prologue, shipped with the package (More > Skip the prologue).
+STARTER_SAVE = (ROOT.parent if sys.platform == "win32" else ROOT) / "starter-save"
 REVIVED = ROOT / "revived"  # ReVIved-MP (Play together), downloaded on demand.
 
 if WINDOWS:
@@ -495,6 +498,11 @@ class App:
         self.more_menu.add_command(label="Open mods library", command=lambda: self.open_path(LIBRARY))
         self.more_menu.add_command(label="Open game log", command=self.open_log)
         self.more_menu.add_separator()
+        self.more_menu.add_command(label="⏭  Skip the prologue", command=lambda: self.save_actions().skip_prologue())
+        self.more_menu.add_command(label="Load a save…", command=lambda: self.save_actions().load_other())
+        self.more_menu.add_command(label="Share my save", command=lambda: self.save_actions().share())
+        self.more_menu.add_command(label="Go back to a save backup…", command=lambda: self.save_actions().restore())
+        self.more_menu.add_separator()
         self.more_menu.add_command(label="Check for updates", command=lambda: self.check_update(manual=True))
         self.more_menu.add_command(label="Game options…", command=lambda: options.open_window(self))
         self.more_menu.add_command(label="Pick best settings for this PC", command=lambda: self.tune(force=True))
@@ -646,6 +654,11 @@ class App:
                                     "You can still change any of it in the game's F10 menu.")
         self.tuned_text.set("Set for this PC: " + tuned.get("summary", ""))
         return tuned
+
+    def save_actions(self):
+        engine = ENGINES[self.engine.get()]
+        return saves.Actions(self, engine["data"], STARTER_SAVE, HOME / "Downloads",
+                             lambda: bool(self.proc and self.proc.poll() is None) or self.game_running())
 
     def open_all_settings(self):
         files = settings_files(ENGINES[self.engine.get()])

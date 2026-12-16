@@ -21,7 +21,7 @@ REPO = "Perwds/GTA-VI-VODKA-Windows"
 WINDOWS = sys.platform == "win32"
 # Never written by an update, even if a release held them.
 KEEP = ("launcher/launcher.json", "launcher/library/", "launcher/downloads/", "launcher/revived/",
-        "launcher/last-run.log", "vodka/data/", "vodka/cache/", "vodka/logs/", "vodka/bin/mods/",
+        "launcher/last-run.log", "vodka/data/", "vodka/save-backups/", "vodka/cache/", "vodka/logs/", "vodka/bin/mods/",
         "vodka/bin/D3D12/", "vodka/bin/dlss/", "vodka/bin/fsr/", "vodka/controls.ini", "vodka/options.ini")
 
 
