@@ -28,6 +28,9 @@ OPTIONS = [
     ("async_compute", "Async compute", "Faster on most cards; turn off if it flickers.", True, None, "Performance"),
     ("subrender_workers", "Render threads", "More helps CPUs with many cores.", "8",
      ["2", "4", "6", "8", "12", "16"], "Performance"),
+    ("shader_save_wait", "Shader saving when closing", "Seconds the game keeps saving new shaders as it "
+     "closes (it stops as soon as they're saved). Longer: fewer rebuilt next start.", "15",
+     ["2", "5", "10", "15", "30", "60"], "Performance"),
     ("lazy_pipelines", "Build shaders while playing", "Starts sooner, stutters at first.", False, None, "Performance"),
     ("perf_overlay", "Performance panel (F9)", "FPS and frame times in the corner.", False, None, "Performance"),
     ("hide_pipeline_banner", "Hide shader banner", "Hides the 'building shaders' note.", False, None, "Performance"),
@@ -69,6 +72,7 @@ def env_and_args(state):
         env["LARP_ASYNC_COMPUTE"] = "0"
     if o["subrender_workers"] != DEFAULTS["subrender_workers"]:
         env["LARP_SUBRENDER_WORKERS"] = o["subrender_workers"]
+    env["LARP_PIPELINE_SAVE_WAIT_S"] = o["shader_save_wait"]
     if o["lazy_pipelines"]:
         env["LARP_LAZY_PIPELINES"] = "1"
     env["LARP_PERF_OVERLAY"] = "1" if o["perf_overlay"] else "0"

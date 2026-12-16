@@ -555,6 +555,47 @@ diff -ruN '--exclude=target' crates/larp-gpu/src/overlay.rs crates/larp-gpu/src/
  
          let custom = OverlayPalette::parse("obsidian;accent=#ff5500;bg=#101010;ok=#00ff88");
          assert_eq!(custom.bg, [0x10, 0x10, 0x10]);
+diff -ruN '--exclude=target' crates/larp-gpu/src/pipeline/blobs.rs crates/larp-gpu/src/pipeline/blobs.rs
+--- crates/larp-gpu/src/pipeline/blobs.rs	2026-12-13 18:20:44.000000000 -0600
++++ crates/larp-gpu/src/pipeline/blobs.rs	2026-12-15 22:35:41.298778516 -0600
+@@ -1260,7 +1260,7 @@
+     let (lock, done) = &FLUSH;
+     let held = lock.lock().unwrap_or_else(|e| e.into_inner());
+     drop(
+-        done.wait_timeout_while(held, Duration::from_secs(2), |_| {
++        done.wait_timeout_while(held, Duration::from_secs(save_wait_s()), |_| {
+             COUNTS.queue.load(Acquire) > 0
+         })
+         .unwrap_or_else(|e| e.into_inner()),
+@@ -1268,6 +1268,17 @@
+     say("the end");
+ }
+ 
++/// How long the end waits for queued blobs to reach the disk:
++/// `LARP_PIPELINE_SAVE_WAIT_S` seconds (1 to 120), else 2. The wait ends as
++/// soon as the queue is empty, so a longer one only matters when pipelines
++/// compiled late in a run are still being written as the title closes.
++fn save_wait_s() -> u64 {
++    std::env::var("LARP_PIPELINE_SAVE_WAIT_S")
++        .ok()
++        .and_then(|v| v.trim().parse::<u64>().ok())
++        .map_or(2, |s| s.clamp(1, 120))
++}
++
+ /// The counts' line, said `at` a save of the list, the end, or the
+ /// diagnostics report.
+ fn say(at: &str) {
+diff -ruN '--exclude=target' crates/larp-gpu/src/pipeline/manifest.rs crates/larp-gpu/src/pipeline/manifest.rs
+--- crates/larp-gpu/src/pipeline/manifest.rs	2026-12-13 18:20:44.000000000 -0600
++++ crates/larp-gpu/src/pipeline/manifest.rs	2026-12-15 22:35:41.299470324 -0600
+@@ -92,6 +92,7 @@
+     "LARP_PIPELINE_BANNER",
+     // Scheduling and input switches do not change a PSO (hodenbaer #1201).
+     "LARP_PIPELINE_WORKERS",
++    "LARP_PIPELINE_SAVE_WAIT_S",
+     "LARP_PIPELINE_RECOVERY",
+     "LARP_NV_COMPILER_PRIO",
+     "LARP_LAZY_PIPELINES",
 diff -ruN '--exclude=target' crates/larp-hle/src/settings/menu/fov.rs crates/larp-hle/src/settings/menu/fov.rs
 --- crates/larp-hle/src/settings/menu/fov.rs	2026-12-13 18:20:44.000000000 -0600
 +++ crates/larp-hle/src/settings/menu/fov.rs	2026-12-13 23:56:42.378364841 -0600
