@@ -1,0 +1,16 @@
+# Made on the player's PC: never part of the package.
+launcher/launcher.json
+launcher/library/
+launcher/downloads/
+launcher/revived/
+launcher/last-run.log
+launcher/__pycache__/
+vodka/cache/
+vodka/data/
+vodka/logs/
+vodka/controls.ini
+vodka/bin/D3D12/
+vodka/bin/dlss/
+vodka/bin/fsr/
+vodka/bin/mods/*
+!vodka/bin/mods/.keep

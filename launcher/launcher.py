@@ -1,0 +1,1045 @@
+#!/usr/bin/env python3
+"""GTA VI launcher and mod manager for larp and VODKA.
+
+Mods are kept in a library (~/Games/gta-launcher/library/<mod name>/), one
+folder per mod, laid out the way they go in the game's `mods` folder (for
+example `shvi_core.dll`, `plugins/trainer.asi`). Ticking a mod enables it.
+On Play, the enabled mods are copied into the chosen version's `mods` folder.
+Files the launcher put there last time are removed first; files it did not
+put there (logs, files you copied in by hand) are left alone.
+"""
+
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import tkinter as tk
+import zipfile
+from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
+
+import getmods
+import options
+import pcinfo
+import together
+import ui
+
+WINDOWS = sys.platform == "win32"
+NO_WINDOW = 0x08000000 if WINDOWS else 0  # CREATE_NO_WINDOW
+
+HOME = Path.home()
+ROOT = Path(__file__).resolve().parent
+LIBRARY = ROOT / "library"
+STATE = ROOT / "launcher.json"
+RUN_LOG = ROOT / "last-run.log"
+REVIVED = ROOT / "revived"  # ReVIved-MP (Play together), downloaded on demand.
+
+if WINDOWS:
+    # The Windows package: launcher\ (this folder) beside vodka\, where larp.exe
+    # runs the game directly; its cache, saves and logs stay in vodka\.
+    VODKA = ROOT.parent / "vodka"
+    ENGINES = {
+        "VODKA": {
+            "script": VODKA / "bin" / "larp.exe",
+            "mods": VODKA / "bin" / "mods",
+            "log": VODKA / "logs" / "play.log",
+            "data": VODKA / "data",
+        },
+    }
+else:
+    ENGINES = {
+        "VODKA": {
+            "script": HOME / "Games/vodka/play.sh",
+            "mods": HOME / "Games/vodka/bin/mods",
+            "log": HOME / ".local/share/vodka-larp/play.log",
+            "data": HOME / ".local/share/vodka-larp/data",
+        },
+        "larp": {
+            "script": HOME / "Games/larp/Larp/linux/run.sh",
+            "mods": HOME / "Games/larp/Larp/mods",
+            "log": HOME / ".local/share/larp/play.log",
+            "data": HOME / ".local/share/larp/data",
+        },
+    }
+MANIFEST = ".managed-by-launcher.json"
+# Foliage levels: the game's own grass and tree settings in settings.ini.
+# "default" hands a setting back to the game.
+FOLIAGE = {
+    "Full":   {"grass_lod": "default", "tree_quality": "default",
+               "shadow_grass_shadows": "default", "tree_tessellation_enabled": "default"},
+    "Less":   {"grass_lod": "0.5", "tree_quality": "medium",
+               "shadow_grass_shadows": "medium", "tree_tessellation_enabled": "default"},
+    "Low":    {"grass_lod": "0.25", "tree_quality": "low",
+               "shadow_grass_shadows": "low", "tree_tessellation_enabled": "off"},
+}
+FOLIAGE_HINT = {
+    "Full": "Foliage as the game draws it.",
+    "Less": "Grass thins out sooner and trees are a bit simpler.",
+    "Low": "Grass only close by, simplest trees, cheapest grass shadows.",
+}
+
+
+UNTESTED_KEYS = {"grass_lod", "tree_quality", "shadow_grass_shadows", "tree_tessellation_enabled"}
+
+
+def settings_files(engine):
+    """The engine's settings.ini files (one per game ID folder)."""
+    return sorted(engine["data"].glob("*/settings.ini"))
+
+
+def write_settings(path, values):
+    """Sets `key = value` lines in settings.ini, keeping its comments."""
+    text = path.read_text(encoding="utf-8")
+    lines = text.split("\n")
+    for key, value in values.items():
+        for i, line in enumerate(lines):
+            if line.split("=", 1)[0].strip() == key and not line.lstrip().startswith(";"):
+                lines[i] = f"{key} = {value}"
+                break
+        else:
+            # An older file without this key: add it to its section ([picture]
+            # for the picked settings; the foliage keys are all in [untested]).
+            section = "[untested]" if key in UNTESTED_KEYS else "[picture]"
+            at = next((i for i, l in enumerate(lines) if l.strip().lower() == section), None)
+            if at is None:
+                lines += ["", section]
+                at = len(lines) - 1
+            lines.insert(at + 1, f"{key} = {value}")
+    new = "\n".join(lines)
+    if new != text:
+        tmp = path.with_suffix(".ini.tmp")
+        tmp.write_text(new, encoding="utf-8")
+        tmp.replace(path)
+DEFAULTS = {
+    "engine": "VODKA",
+    "game": "",
+    "enabled": {},
+    "order": [],
+    "no_mods": False,
+    "autoplay": True,
+    "foliage": "Full",
+}
+# Files a mod's archive may carry that are not part of the mod.
+SKIP_NAMES = {"readme", "readme.txt", "readme.md", "license", "license.txt", "license.md",
+              "changelog.md", "changelog.txt", ".ds_store", "thumbs.db"}
+
+
+def load_state():
+    state = dict(DEFAULTS)
+    try:
+        state.update(json.loads(STATE.read_text()))
+    except (OSError, ValueError):
+        pass
+    return state
+
+
+def save_state(state):
+    tmp = STATE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, indent=2))
+    tmp.replace(STATE)
+
+
+def mod_files(mod_dir):
+    """Paths (relative to the mod folder) of every file in a mod."""
+    return sorted(p.relative_to(mod_dir) for p in mod_dir.rglob("*") if p.is_file())
+
+
+def safe_name(name):
+    keep = "".join(c if c.isalnum() or c in " ._-+()" else "_" for c in name).strip(" .")
+    return keep or "mod"
+
+
+def unique_dir(base):
+    path, n = base, 2
+    while path.exists():
+        path = base.with_name(f"{base.name} ({n})")
+        n += 1
+    return path
+
+
+def extract_zip(zip_path, dest):
+    """Extracts a zip, refusing entries that would land outside `dest`."""
+    dest = dest.resolve()
+    with zipfile.ZipFile(zip_path) as z:
+        for info in z.infolist():
+            target = (dest / info.filename).resolve()
+            if target != dest and dest not in target.parents:
+                raise ValueError(f"unsafe path in archive: {info.filename}")
+            if info.is_dir():
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+            # Symlinks in zips are stored with Unix mode bits; skip them.
+            if (info.external_attr >> 16) & 0o170000 == 0o120000:
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with z.open(info) as src, open(target, "wb") as out:
+                shutil.copyfileobj(src, out)
+
+
+def find_mod_root(folder):
+    """The folder inside an unpacked archive that maps onto `mods`."""
+    for candidate in [folder, *sorted(p for p in folder.rglob("*") if p.is_dir())]:
+        if candidate.name.lower() == "mods":
+            return candidate
+    current = folder
+    while True:
+        entries = [p for p in current.iterdir() if p.name.lower() not in SKIP_NAMES]
+        if len(entries) == 1 and entries[0].is_dir() and entries[0].name.lower() not in ("plugins", "natives"):
+            current = entries[0]
+        else:
+            return current
+
+
+def place_loose_file(src, mod_dir):
+    """Where a lone .dll or .asi goes: .asi plugins under plugins/."""
+    sub = "plugins" if src.suffix.lower() == ".asi" else ""
+    target = mod_dir / sub / src.name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, target)
+
+
+def stage_one(path, stage, tmp):
+    """Lays one .zip, .dll, .asi or folder out in `stage` as it goes in `mods`."""
+    path = Path(path)
+    suffix = path.suffix.lower()
+    if path.is_dir():
+        shutil.copytree(find_mod_root(path), stage, dirs_exist_ok=True)
+    elif suffix == ".zip":
+        unpacked = Path(tempfile.mkdtemp(dir=tmp))
+        extract_zip(path, unpacked)
+        src_root = find_mod_root(unpacked)
+        # A zip of loose .asi files with no folders: put them in plugins/.
+        entries = list(src_root.iterdir())
+        if entries and all(e.is_file() for e in entries):
+            for e in entries:
+                if e.suffix.lower() in (".asi", ".dll"):
+                    place_loose_file(e, stage)
+                elif e.name.lower() not in SKIP_NAMES:
+                    shutil.copy2(e, stage / e.name)
+        else:
+            shutil.copytree(src_root, stage, dirs_exist_ok=True)
+    elif suffix in (".dll", ".asi"):
+        place_loose_file(path, stage)
+    else:
+        raise ValueError("Choose a .zip, .dll or .asi file, or a folder.")
+
+
+def import_mod(paths, name=None, prepared=False):
+    """Adds one or more .zip, .dll, .asi files or folders to the library as
+    one mod. Returns its name."""
+    if isinstance(paths, (str, Path)):
+        paths = [paths]
+    paths = [Path(p) for p in paths]
+    first = paths[0]
+    name = safe_name(name or (first.stem if first.is_file() else first.name))
+    dest = unique_dir(LIBRARY / name)
+    with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
+        stage = Path(tmp) / "mod"
+        stage.mkdir()
+        for path in paths:
+            if prepared:  # Already laid out as it goes in `mods`.
+                shutil.copytree(path, stage, dirs_exist_ok=True)
+            else:
+                stage_one(path, stage, tmp)
+        for p in list(stage.rglob("*")):
+            if p.is_file() and p.name.lower() in SKIP_NAMES:
+                p.unlink()
+        if not mod_files(stage):
+            raise ValueError("No mod files found in it.")
+        if not any(f.suffix.lower() in (".dll", ".asi") for f in mod_files(stage)):
+            raise ValueError("It contains no .dll or .asi file, so it is not a loadable mod.")
+        LIBRARY.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(stage), dest)
+    return dest.name
+
+
+def file_stamp(path):
+    st = path.stat()
+    return [st.st_size, st.st_mtime_ns]
+
+
+def sync_mods(target, enabled_mods):
+    """Makes `target` hold exactly the enabled mods' files (plus unmanaged files).
+
+    A mod's data file (not a .dll or .asi) that changed since it was copied,
+    such as a settings file the mod saved in-game, is kept as it is.
+    Returns warnings (conflicts, files kept because they were not ours).
+    """
+    warnings = []
+    target.mkdir(parents=True, exist_ok=True)
+    manifest_path = target / MANIFEST
+    try:
+        previous = json.loads(manifest_path.read_text())
+    except (OSError, ValueError):
+        previous = []
+    if isinstance(previous, list):  # Older manifest: names only.
+        previous = {rel: None for rel in previous}
+    kept = set()
+    for rel, stamp in previous.items():
+        p = target / rel
+        if not (p.is_file() or p.is_symlink()):
+            continue
+        changed = stamp is not None and p.is_file() and file_stamp(p) != stamp
+        if changed and p.suffix.lower() not in (".dll", ".asi"):
+            kept.add(rel)
+            continue
+        p.unlink()
+    # Remove folders emptied by that.
+    for d in sorted((p for p in target.rglob("*") if p.is_dir()), key=lambda p: -len(p.parts)):
+        try:
+            d.rmdir()
+        except OSError:
+            pass
+    owner = {}
+    placed = {}
+    for name in enabled_mods:
+        mod_dir = LIBRARY / name
+        if not mod_dir.is_dir():
+            continue
+        for rel in mod_files(mod_dir):
+            key = str(rel).lower()
+            dst = target / rel
+            if str(rel) in kept:
+                placed[str(rel)] = previous[str(rel)]  # Still ours; still the changed copy.
+                owner[key] = name
+                continue
+            if key in owner:
+                warnings.append(f"{rel}: '{name}' replaces the copy from '{owner[key]}'")
+            elif dst.is_file() and rel.suffix.lower() not in (".dll", ".asi"):
+                # A data file left from before (a mod's saved settings): keep it.
+                placed[str(rel)] = file_stamp(dst)
+                owner[key] = name
+                continue
+            elif dst.exists():
+                warnings.append(f"{rel}: already in the mods folder and not managed here; replaced")
+            owner[key] = name
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(mod_dir / rel, dst)
+            placed[str(rel)] = file_stamp(dst)
+    # Changed files of mods now off stay, but are no longer ours.
+    manifest_path.write_text(json.dumps(placed, indent=1))
+    return warnings
+
+
+def adopt_existing(state):
+    """First start: move mods already in larp's mods folder into the library."""
+    if LIBRARY.exists():
+        return
+    LIBRARY.mkdir(parents=True)
+    if "larp" not in ENGINES:
+        return
+    larp_mods = ENGINES["larp"]["mods"]
+    if not larp_mods.is_dir() or (larp_mods / MANIFEST).exists():
+        return
+    files = [p for p in larp_mods.rglob("*") if p.is_file() and p.suffix.lower() not in (".log",)]
+    if not any(p.suffix.lower() in (".dll", ".asi") for p in files):
+        return
+    has_shvi = (larp_mods / "shvi_core.dll").exists()
+    name = "ScriptHook VI + Trainer" if has_shvi else "Existing mods"
+    dest = LIBRARY / name
+    for p in files:
+        rel = p.relative_to(larp_mods)
+        (dest / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(p, dest / rel)
+    (larp_mods / MANIFEST).write_text(json.dumps({str(p.relative_to(larp_mods)): None for p in files}, indent=1))
+    state["enabled"][name] = True
+    state["order"].append(name)
+    save_state(state)
+
+
+class App:
+    def __init__(self, root):
+        self.root = root
+        self.state = load_state()
+        adopt_existing(self.state)
+        self.proc = None
+        self.server = None
+        root.title("GTA VI Launcher")
+        root.geometry("560x600")
+        root.minsize(460, 460)
+        ui.apply(root)
+
+        self.engine = tk.StringVar(value=self.state.get("engine", "VODKA"))
+        self.game = tk.StringVar(value=self.state.get("game", DEFAULTS["game"]))
+        self.no_mods = tk.BooleanVar(value=self.state.get("no_mods", False))
+
+        page = ttk.Frame(root, padding=(22, 18, 22, 18))
+        page.pack(fill="both", expand=True)
+
+        # Header: title and which version to start.
+        head = ttk.Frame(page)
+        head.pack(fill="x")
+        ttk.Label(head, text="GTA VI", style="Title.TLabel").pack(side="left")
+        seg = ttk.Frame(head, style="Panel.TFrame", padding=3)
+        seg.pack(side="right")
+        self.seg_buttons = {}
+        installed = [n for n in ENGINES if ENGINES[n]["script"].exists()] or list(ENGINES)
+        if self.engine.get() not in installed:
+            self.engine.set(installed[0])
+        for name in (installed if len(installed) > 1 else []):
+            b = ttk.Button(seg, text=name, command=lambda n=name: self.set_engine(n))
+            b.pack(side="left")
+            self.seg_buttons[name] = b
+        self.paint_engine()
+
+        # Mods: a checklist. Click to turn on or off; right-click for more.
+        bar = ttk.Frame(page)
+        bar.pack(fill="x", pady=(20, 6))
+        ttk.Label(bar, text="Your mods", style="Heading.TLabel").pack(side="left")
+        self.count = tk.StringVar()
+        ttk.Label(bar, textvariable=self.count, style="Muted.TLabel").pack(side="right")
+        box, self.tree = ui.scrolled_tree(page, show="tree", selectmode="browse")
+        box.pack(fill="both", expand=True)
+        self.tree.column("#0", width=400)
+        self.tree.bind("<ButtonRelease-1>", self.on_click)
+        self.tree.bind("<space>", lambda e: self.toggle())
+        self.tree.bind("<Button-3>", self.on_right_click)
+        self.tree.bind("<Delete>", lambda e: self.remove())
+        ttk.Label(page, text="Click a mod to turn it on or off. Right-click for more.",
+                  style="Small.TLabel").pack(anchor="w", pady=(6, 0))
+
+        # Foliage: how much grass and how detailed the trees are.
+        fol = ttk.Frame(page)
+        fol.pack(fill="x", pady=(16, 0))
+        ttk.Label(fol, text="Foliage", style="Heading.TLabel").pack(side="left")
+        fseg = ttk.Frame(fol, style="Panel.TFrame", padding=3)
+        fseg.pack(side="left", padx=(14, 0))
+        self.foliage = tk.StringVar(value=self.state.get("foliage", "Full"))
+        if self.foliage.get() not in FOLIAGE:
+            self.foliage.set("Full")
+        self.foliage_buttons = {}
+        for name in FOLIAGE:
+            b = ttk.Button(fseg, text=name, command=lambda n=name: self.set_foliage(n))
+            b.pack(side="left")
+            self.foliage_buttons[name] = b
+        self.foliage_hint = ttk.Label(fol, style="Small.TLabel")
+        self.foliage_hint.pack(side="left", padx=(12, 0))
+        self.paint_foliage()
+        ttk.Button(fol, text="⚡  Optimize for my PC", command=lambda: self.tune(force=True)).pack(side="right")
+        ttk.Button(fol, text="⚙  Game options", command=lambda: options.open_window(self)).pack(side="right", padx=(0, 8))
+        ttk.Button(fol, text="👥  Play together", command=lambda: together.open_window(self, REVIVED)).pack(side="right", padx=(0, 8))
+        summary = (self.state.get("tuned") or {}).get("summary", "")
+        self.tuned_text = tk.StringVar(value=("Set for this PC: " + summary) if summary else
+                                       "Optimize checks your graphics card, CPU and RAM and picks the fastest settings.")
+        ttk.Label(page, textvariable=self.tuned_text, style="Small.TLabel", wraplength=600).pack(anchor="w", pady=(6, 0))
+        self.together_text = tk.StringVar()
+        ttk.Label(page, textvariable=self.together_text, style="Small.TLabel", wraplength=600).pack(anchor="w")
+        self.paint_together()
+
+        # Bottom: get mods, the rest under More, and Play.
+        bottom = ttk.Frame(page)
+        bottom.pack(fill="x", pady=(16, 0))
+        ttk.Button(bottom, text="＋  Get mods", command=self.get_mods).pack(side="left")
+        more = ttk.Button(bottom, text="More  ▾", command=lambda: self.show_more(more))
+        more.pack(side="left", padx=8)
+        self.play_btn = ttk.Button(bottom, text="▶   PLAY", style="Accent.TButton", command=self.play)
+        self.play_btn.pack(side="right")
+        self.status = tk.StringVar(value="")
+        ttk.Label(page, textvariable=self.status, style="Small.TLabel", wraplength=500).pack(anchor="w", pady=(10, 0))
+
+        self.more_menu = tk.Menu(root, tearoff=False)
+        self.more_menu.add_command(label="Add mods from Downloads…", command=self.add_from_downloads)
+        self.more_menu.add_command(label="Add a mod file…", command=self.add_file)
+        self.more_menu.add_command(label="Add a mod folder…", command=self.add_folder)
+        self.more_menu.add_separator()
+        self.more_menu.add_checkbutton(label="Start without any mods", variable=self.no_mods,
+                                       command=self.refresh)
+        self.autoplay = tk.BooleanVar(value=self.state.get("autoplay", True))
+        self.more_menu.add_checkbutton(label="Start the game when the launcher opens", variable=self.autoplay,
+                                       command=self.remember)
+        self.more_menu.add_command(label="Change game folder…", command=self.pick_game)
+        self.more_menu.add_separator()
+        self.more_menu.add_command(label="Open mods library", command=lambda: self.open_path(LIBRARY))
+        self.more_menu.add_command(label="Open game log", command=self.open_log)
+        self.more_menu.add_separator()
+        self.more_menu.add_command(label="Game options…", command=lambda: options.open_window(self))
+        self.more_menu.add_command(label="Pick best settings for this PC", command=lambda: self.tune(force=True))
+
+        self.row_menu = tk.Menu(root, tearoff=False)
+        self.box_off, self.box_on = ui.check_images(root)
+
+        self.refresh()
+        root.protocol("WM_DELETE_WINDOW", self.quit)
+        root.after(400, self.on_open)
+
+    def on_open(self):
+        """Checks this PC, then starts the game at once when asked to; else
+        offers new downloads."""
+        self.tune()
+        if self.autoplay.get() and self.game.get() and not self.game_running():
+            self.play()
+            self.status.set(self.status.get() + "  (Starts by itself: turn off under More.)")
+        else:
+            self.check_new_downloads()
+
+    # ---- state
+    def mods(self):
+        names = sorted(p.name for p in LIBRARY.iterdir() if p.is_dir()) if LIBRARY.exists() else []
+        order = [n for n in self.state.get("order", []) if n in names]
+        return order + [n for n in names if n not in order]
+
+    def paint_foliage(self):
+        for name, b in self.foliage_buttons.items():
+            b.configure(style="SegOn.TButton" if name == self.foliage.get() else "Seg.TButton")
+        self.foliage_hint.configure(text=FOLIAGE_HINT[self.foliage.get()])
+
+    def set_foliage(self, name):
+        self.foliage.set(name)
+        self.state["foliage"] = name
+        save_state(self.state)
+        self.paint_foliage()
+        done = self.apply_foliage()
+        if self.game_running():
+            self.status.set(f"Foliage: {name}. Saved; it applies at the next start "
+                            "(or change it live in F10 → Untested).")
+        elif done:
+            self.status.set(f"Foliage: {name}.")
+
+    def apply_foliage(self):
+        """Writes the foliage level into each settings.ini; False if there is none yet."""
+        files = settings_files(ENGINES[self.engine.get()])
+        for path in files:
+            try:
+                write_settings(path, FOLIAGE[self.foliage.get()])
+            except OSError as e:
+                self.status.set(f"Could not save foliage setting: {e}")
+                return False
+        return bool(files)
+
+    def tune(self, force=False):
+        """Checks this PC and, the first time (or when the PC changed, or when
+        asked), picks the settings that run best on it. They are written into
+        the game's settings.ini at the next start (as start-up variables if the
+        game has not made that file yet), so F10 can still change them."""
+        try:
+            info = pcinfo.detect()
+        except Exception as e:  # A check that fails must not stop the launcher.
+            self.status.set(f"Could not check this PC: {e}")
+            return self.state.get("tuned") or {}
+        fp = pcinfo.fingerprint(info)
+        tuned = self.state.get("tuned") or {}
+        if force or tuned.get("for") != fp:
+            best = pcinfo.best_settings(info)
+            tuned = {"for": fp, "pending": True, **best}
+            self.state["tuned"] = tuned
+            self.state["foliage"] = best["foliage"]
+            self.foliage.set(best["foliage"])
+            self.paint_foliage()
+            save_state(self.state)
+            self.write_tuned()
+            note = " They apply the next time the game starts." if self.game_running() else ""
+            self.status.set("Picked the best settings for this PC." + note)
+            if force:
+                messagebox.showinfo("Optimize for my PC", best["summary"] + "\n\n"
+                                    "You can still change any of it in the game's F10 menu.")
+        self.tuned_text.set("Set for this PC: " + tuned.get("summary", ""))
+        return tuned
+
+    def write_tuned(self):
+        """Writes the picked settings into settings.ini if it exists yet."""
+        tuned = self.state.get("tuned") or {}
+        if not tuned.get("pending"):
+            return True
+        files = settings_files(ENGINES[self.engine.get()])
+        try:
+            for path in files:
+                write_settings(path, tuned["settings"])
+        except OSError:
+            return False
+        self.apply_foliage()
+        if files:
+            tuned["pending"] = False
+            save_state(self.state)
+        return bool(files)
+
+    def paint_together(self):
+        t = together.settings(self.state)
+        self.together_text.set({"off": "",
+                                "host": f"Play together: you host, as {t['name']}.",
+                                "join": f"Play together: joining {t['host']} as {t['name']}."}[t["mode"]])
+
+    def remember(self):
+        self.state["engine"] = self.engine.get()
+        self.state["game"] = self.game.get()
+        self.state["no_mods"] = self.no_mods.get()
+        if hasattr(self, "autoplay"):
+            self.state["autoplay"] = self.autoplay.get()
+        self.state["order"] = self.mods()
+        save_state(self.state)
+
+    def refresh(self, select=None):
+        self.tree.delete(*self.tree.get_children())
+        names = self.mods()
+        on_count = 0
+        for name in names:
+            on = self.state["enabled"].get(name, False)
+            on_count += on
+            self.tree.insert("", "end", iid=name, text=f"   {name}",
+                             image=self.box_on if on else self.box_off, tags=() if on else ("muted",))
+        if not names:
+            self.tree.insert("", "end", iid="__empty__", text="  No mods yet. Press  ＋ Get mods  to find some.",
+                             tags=("muted",))
+        if select and self.tree.exists(select):
+            self.tree.selection_set(select)
+            self.tree.see(select)
+        self.count.set(f"{on_count} of {len(names)} on" if names else "")
+        if self.no_mods.get():
+            self.count.set("all off for the next start")
+        self.remember()
+
+    def selected(self):
+        sel = self.tree.selection()
+        return sel[0] if sel and sel[0] != "__empty__" else None
+
+    def set_engine(self, name):
+        self.engine.set(name)
+        self.paint_engine()
+        self.remember()
+
+    def paint_engine(self):
+        if not self.seg_buttons:  # One version installed: nothing to switch.
+            return
+        for name, b in self.seg_buttons.items():
+            b.configure(style="SegOn.TButton" if name == self.engine.get() else "Seg.TButton")
+
+    def show_more(self, button):
+        self.more_menu.tk_popup(button.winfo_rootx(), button.winfo_rooty() + button.winfo_height())
+
+    def on_click(self, event):
+        row = self.tree.identify_row(event.y)
+        if row and row != "__empty__":
+            self.tree.selection_set(row)
+            self.toggle()
+
+    def on_right_click(self, event):
+        row = self.tree.identify_row(event.y)
+        if not row or row == "__empty__":
+            return
+        self.tree.selection_set(row)
+        on = self.state["enabled"].get(row, False)
+        m = self.row_menu
+        m.delete(0, "end")
+        m.add_command(label="Turn off" if on else "Turn on", command=self.toggle)
+        m.add_command(label="Move up", command=lambda: self.move(-1))
+        m.add_command(label="Move down", command=lambda: self.move(1))
+        source = self.state.get("sources", {}).get(row)
+        if source:
+            m.add_command(label="Open project page", command=lambda: getmods.webbrowser.open(source))
+        m.add_command(label="Show files", command=lambda: self.open_path(LIBRARY / row))
+        m.add_separator()
+        m.add_command(label="Remove…", command=self.remove)
+        m.tk_popup(event.x_root, event.y_root)
+
+    # ---- actions
+    def pick_game(self):
+        d = filedialog.askdirectory(initialdir=self.game.get() or str(HOME))
+        if d:
+            self.game.set(d)
+            self.remember()
+
+    def add(self, path, name=None, source=None, prepared=False):
+        if not path:
+            return False
+        try:
+            name = import_mod(path, name, prepared)
+        except Exception as e:  # noqa: BLE001 - shown to the user
+            messagebox.showerror("Could not add mod", str(e))
+            return False
+        self.state["enabled"][name] = True
+        self.state.setdefault("order", []).append(name)
+        if source:
+            self.state.setdefault("sources", {})[name] = source
+        for p in (path if isinstance(path, (list, tuple)) else [path]):
+            self.mark_added(Path(p))
+        self.status.set(f"Added '{name}'. It loads next time you press Play.")
+        self.refresh(select=name)
+        return True
+
+    @staticmethod
+    def downloads_dir():
+        return ROOT / "downloads"
+
+    # ---- mods that appear in ~/Downloads
+    @staticmethod
+    def file_key(path):
+        try:
+            st = path.stat()
+        except OSError:
+            return None
+        return f"{path.name}|{st.st_size}"
+
+    def mark_added(self, path):
+        key = self.file_key(path)
+        if key:
+            seen = self.state.setdefault("added_files", [])
+            if key not in seen:
+                seen.append(key)
+
+    def recent_downloads(self, since):
+        folder = HOME / "Downloads"
+        if not folder.is_dir():
+            return []
+        added = set(self.state.get("added_files", []))
+        found = []
+        for p in folder.iterdir():
+            if not p.is_file() or p.suffix.lower() not in (".zip", ".asi", ".dll"):
+                continue
+            try:
+                if p.stat().st_mtime < since:
+                    continue
+            except OSError:
+                continue
+            if self.file_key(p) in added or not getmods.looks_like_mod(p):
+                continue
+            found.append(p)
+        return sorted(found, key=lambda p: -p.stat().st_mtime)
+
+    def check_new_downloads(self):
+        """On start: offer mods downloaded since the launcher last looked."""
+        now = time.time()
+        since = self.state.get("downloads_checked")
+        self.state["downloads_checked"] = now
+        save_state(self.state)
+        if since is None:
+            return  # First start: only files that arrive from now on.
+        files = self.recent_downloads(since)
+        if files:
+            self.pick_downloads(files, "They appeared in your Downloads folder since you last opened the launcher.")
+
+    def add_from_downloads(self):
+        files = self.recent_downloads(time.time() - 30 * 86400)
+        if not files:
+            messagebox.showinfo("Add from Downloads",
+                                "No mod files (.zip, .asi or .dll with a mod in it) from the last 30 days "
+                                "that are not added already.")
+            return
+        self.pick_downloads(files, "Mod files from the last 30 days in your Downloads folder.")
+
+    def pick_downloads(self, files, message):
+        dlg, body = ui.dialog(self.root, "Add mods from Downloads")
+        ttk.Label(body, text="Add these mods?", style="Heading.TLabel").pack(anchor="w")
+        ttk.Label(body, text=message, style="Muted.TLabel", wraplength=440).pack(anchor="w", pady=(2, 12))
+        picks = []
+        for p in files[:25]:
+            var = tk.BooleanVar(value=True)
+            when = time.strftime("%b %d", time.localtime(p.stat().st_mtime))
+            ttk.Checkbutton(body, variable=var, text=f"{p.name}   ·   {when}").pack(anchor="w")
+            picks.append((p, var))
+        btns = ttk.Frame(body)
+        btns.pack(fill="x", pady=(18, 0))
+
+        def go():
+            dlg.destroy()
+            for p, var in picks:
+                if var.get():
+                    self.add(p)
+                else:
+                    self.mark_added(p)  # Do not ask about it again.
+            self.remember()
+
+        ttk.Button(btns, text="Add", style="Accent.TButton", command=go).pack(side="right")
+        ttk.Button(btns, text="Not now", command=dlg.destroy).pack(side="right", padx=8)
+
+    def get_mods(self):
+        getmods.GetModsWindow(self)
+
+    def add_file(self):
+        self.add(filedialog.askopenfilename(
+            title="Choose a mod", initialdir=str(HOME / "Downloads"),
+            filetypes=[("Mods", "*.zip *.dll *.asi"), ("All files", "*")]))
+
+    def add_folder(self):
+        self.add(filedialog.askdirectory(title="Choose a mod folder", initialdir=str(HOME / "Downloads")))
+
+    def toggle(self):
+        name = self.selected()
+        if name:
+            self.state["enabled"][name] = not self.state["enabled"].get(name, False)
+            self.refresh(select=name)
+
+    def move(self, step):
+        name = self.selected()
+        if not name:
+            return
+        order = self.mods()
+        i = order.index(name)
+        j = max(0, min(len(order) - 1, i + step))
+        order[i], order[j] = order[j], order[i]
+        self.state["order"] = order
+        self.refresh(select=name)
+
+    def remove(self):
+        name = self.selected()
+        if not name:
+            return
+        if not messagebox.askyesno("Remove mod", f"Remove '{name}' from the library?\n\n"
+                                   "Its files are moved to the trash."):
+            return
+        try:
+            if WINDOWS:
+                target = str(LIBRARY / name).replace("'", "''")
+                subprocess.run(["powershell", "-NoProfile", "-Command",
+                                "Add-Type -AssemblyName Microsoft.VisualBasic; "
+                                "[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory("
+                                f"'{target}', 'OnlyErrorDialogs', 'SendToRecycleBin')"],
+                               check=True, creationflags=NO_WINDOW)
+            else:
+                subprocess.run(["gio", "trash", str(LIBRARY / name)], check=True)
+        except (OSError, subprocess.CalledProcessError):
+            messagebox.showerror("Remove mod", "Could not move it to the trash.")
+            return
+        self.state["enabled"].pop(name, None)
+        self.refresh()
+
+    def open_path(self, path):
+        if path == LIBRARY:
+            path.mkdir(parents=True, exist_ok=True)
+        if WINDOWS:
+            os.startfile(str(path))
+            return
+        subprocess.Popen(["xdg-open", str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def open_log(self):
+        log = ENGINES[self.engine.get()]["log"]
+        if log.exists():
+            self.open_path(log)
+        else:
+            self.status.set("No game log yet.")
+
+    @staticmethod
+    def game_running():
+        try:
+            if WINDOWS:
+                out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq larp.exe", "/NH"],
+                                     capture_output=True, text=True, creationflags=NO_WINDOW).stdout
+                return "larp.exe" in out.lower()
+            out = subprocess.run(["pgrep", "-f", r"larp\.exe run "], capture_output=True, text=True).stdout
+        except OSError:
+            return False
+        return bool(out.strip())
+
+    def play(self):
+        if (self.proc and self.proc.poll() is None) or self.game_running():
+            messagebox.showinfo("Play", "The game is already running. Close it first.")
+            return
+        engine = ENGINES[self.engine.get()]
+        if not self.game.get():
+            messagebox.showinfo("Play", "First, choose the folder with your game files "
+                                "(the one with game_scarlett_master.exe, or the folder above it).")
+            self.pick_game()
+            if not self.game.get():
+                return
+        game = Path(self.game.get())
+        if not engine["script"].exists():
+            messagebox.showerror("Play", f"{self.engine.get()} is not installed:\n{engine['script']}")
+            return
+        if not game.exists():
+            messagebox.showerror("Play", f"Game folder not found:\n{game}")
+            return
+        tuned = self.tune()
+        written = self.write_tuned()
+        self.apply_foliage()
+        env = dict(os.environ)
+        if tuned.get("pending") and not written:
+            # No settings.ini yet (first start): the picked settings for this run.
+            env.update(tuned.get("env", {}))
+        opt_env, larp_args, game_args = options.env_and_args(self.state)
+        env.update(opt_env)
+        mode = together.settings(self.state)["mode"]
+        if mode != "off":
+            why = together.problem(self.state, REVIVED)
+            if why:
+                messagebox.showinfo("Play together", why)
+                together.open_window(self, REVIVED)
+                return
+            env.update(together.client_env(self.state, REVIVED, engine["mods"]))
+            larp_args = ["--console", "series-s"]  # What ReVIved-MP is tested with.
+        if WINDOWS:
+            game_exe = game
+            if game.is_dir():
+                game_exe = next((c for c in (game / "game_scarlett_master.exe",
+                                             game / "game" / "game_scarlett_master.exe") if c.is_file()), None)
+            if game_exe is None or not game_exe.is_file():
+                messagebox.showerror("Play", f"No game_scarlett_master.exe in:\n{game}")
+                return
+        else:
+            # Opened from the apps menu, PATH can lack ~/.local/bin, where umu-run
+            # usually is: without it the start script exits with code 1.
+            parts = env.get("PATH", "").split(os.pathsep)
+            for extra in (HOME / ".local/bin", Path("/usr/local/bin"), Path("/usr/bin")):
+                if str(extra) not in parts and extra.is_dir():
+                    parts.insert(0, str(extra))
+            env["PATH"] = os.pathsep.join(p for p in parts if p)
+        if self.no_mods.get() and mode == "off":
+            env["LARP_NO_MODS"] = "1"
+            note = "without mods"
+        else:
+            enabled = [n for n in self.mods() if self.state["enabled"].get(n) and not self.no_mods.get()]
+            try:
+                warnings = sync_mods(engine["mods"], enabled)
+            except OSError as e:
+                messagebox.showerror("Play", f"Could not copy mods: {e}")
+                return
+            if warnings:
+                messagebox.showwarning("Mod conflicts", "\n".join(warnings[:20]))
+            note = f"with {len(enabled)} mod(s)" if enabled else "with no mods ticked"
+        try:
+            together.place_client(REVIVED, engine["mods"], mode != "off")
+        except OSError as e:
+            messagebox.showerror("Play together", f"Could not place the ReVIved-MP client: {e}")
+            return
+        if mode == "host" and not (self.server and self.server.poll() is None):
+            try:
+                self.server = together.start_server(self.state, REVIVED)
+                time.sleep(0.5)
+            except OSError as e:
+                messagebox.showerror("Play together", f"Could not start the server: {e}")
+                return
+            if self.server.poll() is not None:
+                messagebox.showerror("Play together", "The server stopped at once (is port 7777 in use?). "
+                                     f"See its log in:\n{REVIVED / 'server-logs'}")
+                return
+        if mode != "off":
+            note += ", hosting" if mode == "host" else f", joining {together.settings(self.state)['host']}"
+        self.remember()
+        self.save_old_log(engine["log"])
+        self.play_btn.configure(state="disabled", text="RUNNING")
+        if not WINDOWS:
+            log = open(RUN_LOG, "w")
+            # run.sh keeps what follows the game in its own `--` for larp.exe.
+            extra = larp_args + (["--", "--", *game_args] if game_args else [])
+            self.proc = subprocess.Popen([str(engine["script"]), str(game), *extra], env=env, stdout=log,
+                                         stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                         start_new_session=True)
+            self.status.set(f"Starting {self.engine.get()} {note}. The first start can take a few minutes.")
+            threading.Thread(target=self.watch, args=(self.proc, log), daemon=True).start()
+            return
+        # Windows: larp.exe runs the game itself, after the files it needs from
+        # Microsoft, NVIDIA or AMD are there (downloaded once).
+        exe = engine["script"]
+        vodka = exe.parent.parent
+        for sub in ("cache", "data", "logs"):
+            (vodka / sub).mkdir(parents=True, exist_ok=True)
+        env.update({
+            "LARP_CACHE_DIR": str(vodka / "cache"),
+            "LARP_DATA_DIR": str(vodka / "data"),
+            "LARP_DLSS_PATH": str(exe.parent / "dlss"),
+            "LARP_FSR_PATH": str(exe.parent / "fsr"),
+        })
+        # The shader fixes (part 2 of the zip). larp.exe stops if this points
+        # at a folder that is not there, so it is set only when it is.
+        shader_fix = exe.parent / "shader-replace"
+        if shader_fix.is_dir():
+            env["LARP_SHADER_REPLACE"] = str(shader_fix)
+        else:
+            env.pop("LARP_SHADER_REPLACE", None)
+            note += " (no shader fixes: vodka\\bin\\shader-replace is missing)"
+        env.setdefault("LARP_FRAME_RATE", "60")
+        env.setdefault("LARP_PROMPTS", "auto")
+        env.setdefault("LARP_PIPELINE_WORKERS", str(min(16, max(4, (os.cpu_count() or 8) // 2))))
+        upscaler = (tuned.get("settings") or {}).get("upscaler", "fsr")
+        cmd = [str(exe), "run", str(game_exe), "--execute", *larp_args, "--", *game_args]
+
+        def prepare():
+            import runtimes
+            try:
+                runtimes.ensure(exe.parent, upscaler,
+                                lambda text: self.root.after(0, lambda: self.status.set(text)))
+            except runtimes.FetchError as e:
+                self.root.after(0, lambda: self.status.set(
+                    f"{e} The game starts anyway; check your internet and press PLAY again."))
+            self.root.after(0, lambda: start())
+
+        def start():
+            log = open(engine["log"], "w")
+            try:
+                self.proc = subprocess.Popen(cmd, env=env, cwd=str(vodka), stdout=log,
+                                             stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                             creationflags=NO_WINDOW)
+            except OSError as e:
+                log.close()
+                self.status.set(f"Could not start the game: {e}")
+                self.play_btn.configure(state="normal", text="▶   PLAY")
+                return
+            self.status.set(f"Starting VODKA {note}. The first start builds shaders: 5 to 15 minutes.")
+            threading.Thread(target=self.watch, args=(self.proc, log), daemon=True).start()
+
+        self.status.set("Getting the game ready…")
+        threading.Thread(target=prepare, daemon=True).start()
+
+    @staticmethod
+    def save_old_log(log):
+        """Keeps the previous game log, which the next start overwrites."""
+        if log.exists() and log.stat().st_size > 0:
+            keep = log.parent / "old-logs"
+            keep.mkdir(exist_ok=True)
+            stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(log.stat().st_mtime))
+            shutil.copy2(log, keep / f"play-{stamp}.log")
+            old = sorted(keep.glob("play-*.log"))
+            for p in old[:-20]:
+                p.unlink()
+
+    def watch(self, proc, log):
+        code = proc.wait()
+        log.close()
+        self.stop_server()
+        msg = "Game closed." if code == 0 else f"Game stopped with code {code}. See the game log."
+        reason = self.last_error() if code != 0 else ""
+
+        def show():
+            self.status.set(msg)
+            self.play_btn.configure(state="normal", text="▶   PLAY")
+            if reason and messagebox.askyesno(
+                    "The game stopped", f"The game stopped with code {code}. Its last error:\n\n{reason}\n\n"
+                    "Open the game log?"):
+                self.open_log()
+        self.root.after(0, show)
+
+    def last_error(self):
+        """The game log's last error line, without colour codes, for the user."""
+        import re
+        paths = [ENGINES[self.engine.get()]["log"], RUN_LOG]
+        for path in paths:
+            try:
+                lines = path.read_text(errors="replace").splitlines()[-400:]
+            except OSError:
+                continue
+            for line in reversed(lines):
+                clean = re.sub(r"\x1b\[[0-9;]*m", "", line).strip()
+                if re.search(r"\b(ERROR|Error|error:|panicked|failed)\b", clean) and "streamline" not in clean:
+                    return clean[-500:]
+        return ""
+
+    def stop_server(self):
+        if self.server and self.server.poll() is None:
+            self.server.terminate()
+            try:
+                self.server.wait(5)
+            except subprocess.TimeoutExpired:
+                self.server.kill()
+        self.server = None
+
+    def quit(self):
+        if self.proc and self.proc.poll() is None:
+            if not messagebox.askyesno("Quit", "The game is still running. Close the launcher anyway?\n"
+                                       "(The game keeps running.)"):
+                return
+        else:
+            self.stop_server()
+        self.root.destroy()
+
+
+def main():
+    root = tk.Tk()
+    App(root)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    main()
