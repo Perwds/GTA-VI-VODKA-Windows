@@ -33,7 +33,7 @@ import ui
 WINDOWS = sys.platform == "win32"
 NO_WINDOW = 0x08000000 if WINDOWS else 0  # CREATE_NO_WINDOW
 
-VERSION = "1.1.0"  # Raise it with each release on GitHub (Perwds/GTA-VI-VODKA-Windows).
+VERSION = "1.1.1"  # Raise it with each release on GitHub (Perwds/GTA-VI-VODKA-Windows).
 HOME = Path.home()
 ROOT = Path(__file__).resolve().parent
 LIBRARY = ROOT / "library"

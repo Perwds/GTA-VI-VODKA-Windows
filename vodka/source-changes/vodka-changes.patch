@@ -1,5 +1,5 @@
-diff -ruN '--exclude=target' /tmp/claude-1000/s/852347332567/scratchpad/vodka-orig/vodka-main/crates/larp-gpu/src/overlay/font.rs crates/larp-gpu/src/overlay/font.rs
---- /tmp/claude-1000/s/852347332567/scratchpad/vodka-orig/vodka-main/crates/larp-gpu/src/overlay/font.rs	2026-12-13 18:20:44.000000000 -0600
+diff -ruN '--exclude=target' crates/larp-gpu/src/overlay/font.rs crates/larp-gpu/src/overlay/font.rs
+--- crates/larp-gpu/src/overlay/font.rs	2026-12-13 18:20:44.000000000 -0600
 +++ crates/larp-gpu/src/overlay/font.rs	2026-12-14 00:01:32.652102524 -0600
 @@ -1,175 +1,32 @@
 -//! The overlay's font: our own glyphs for the printable ASCII characters,
@@ -201,9 +201,9 @@ diff -ruN '--exclude=target' /tmp/claude-1000/s/852347332567/scratchpad/vodka-or
      }
 -    out
  }
-Binary files /tmp/claude-1000/s/852347332567/scratchpad/vodka-orig/vodka-main/crates/larp-gpu/src/overlay/jetbrains-mono-medium.alpha and crates/larp-gpu/src/overlay/jetbrains-mono-medium.alpha differ
-diff -ruN '--exclude=target' /tmp/claude-1000/s/852347332567/scratchpad/vodka-orig/vodka-main/crates/larp-gpu/src/overlay/JetBrainsMono-OFL.txt crates/larp-gpu/src/overlay/JetBrainsMono-OFL.txt
---- /tmp/claude-1000/s/852347332567/scratchpad/vodka-orig/vodka-main/crates/larp-gpu/src/overlay/JetBrainsMono-OFL.txt	1969-12-31 18:00:00.000000000 -0600
+Binary files crates/larp-gpu/src/overlay/jetbrains-mono-medium.alpha and crates/larp-gpu/src/overlay/jetbrains-mono-medium.alpha differ
+diff -ruN '--exclude=target' crates/larp-gpu/src/overlay/JetBrainsMono-OFL.txt crates/larp-gpu/src/overlay/JetBrainsMono-OFL.txt
+--- crates/larp-gpu/src/overlay/JetBrainsMono-OFL.txt	1969-12-31 18:00:00.000000000 -0600
 +++ crates/larp-gpu/src/overlay/JetBrainsMono-OFL.txt	2026-12-13 23:55:20.881172114 -0600
 @@ -0,0 +1,93 @@
 +Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)
@@ -299,8 +299,8 @@ diff -ruN '--exclude=target' /tmp/claude-1000/s/852347332567/scratchpad/vodka-or
 +DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 +FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 +OTHER DEALINGS IN THE FONT SOFTWARE.
-diff -ruN '--exclude=target' /tmp/claude-1000/s/852347332567/scratchpad/vodka-orig/vodka-main/crates/larp-gpu/src/overlay.rs crates/larp-gpu/src/overlay.rs
---- /tmp/claude-1000/s/852347332567/scratchpad/vodka-orig/vodka-main/crates/larp-gpu/src/overlay.rs	2026-12-13 18:20:44.000000000 -0600
+diff -ruN '--exclude=target' crates/larp-gpu/src/overlay.rs crates/larp-gpu/src/overlay.rs
+--- crates/larp-gpu/src/overlay.rs	2026-12-13 18:20:44.000000000 -0600
 +++ crates/larp-gpu/src/overlay.rs	2026-12-14 00:01:41.574125941 -0600
 @@ -193,10 +193,10 @@
  /// A cell of the grid before scaling: the smoothed glyph (10 x 18) and a
@@ -555,8 +555,8 @@ diff -ruN '--exclude=target' /tmp/claude-1000/s/852347332567/scratchpad/vodka-or
  
          let custom = OverlayPalette::parse("obsidian;accent=#ff5500;bg=#101010;ok=#00ff88");
          assert_eq!(custom.bg, [0x10, 0x10, 0x10]);
-diff -ruN '--exclude=target' /tmp/claude-1000/s/852347332567/scratchpad/vodka-orig/vodka-main/crates/larp-hle/src/settings/menu/fov.rs crates/larp-hle/src/settings/menu/fov.rs
---- /tmp/claude-1000/s/852347332567/scratchpad/vodka-orig/vodka-main/crates/larp-hle/src/settings/menu/fov.rs	2026-12-13 18:20:44.000000000 -0600
+diff -ruN '--exclude=target' crates/larp-hle/src/settings/menu/fov.rs crates/larp-hle/src/settings/menu/fov.rs
+--- crates/larp-hle/src/settings/menu/fov.rs	2026-12-13 18:20:44.000000000 -0600
 +++ crates/larp-hle/src/settings/menu/fov.rs	2026-12-13 23:56:42.378364841 -0600
 @@ -43,7 +43,6 @@
                      Tone::Dim
@@ -566,8 +566,8 @@ diff -ruN '--exclude=target' /tmp/claude-1000/s/852347332567/scratchpad/vodka-or
          ],
      }
  }
-diff -ruN '--exclude=target' /tmp/claude-1000/s/852347332567/scratchpad/vodka-orig/vodka-main/crates/larp-hle/src/settings/menu.rs crates/larp-hle/src/settings/menu.rs
---- /tmp/claude-1000/s/852347332567/scratchpad/vodka-orig/vodka-main/crates/larp-hle/src/settings/menu.rs	2026-12-13 18:20:44.000000000 -0600
+diff -ruN '--exclude=target' crates/larp-hle/src/settings/menu.rs crates/larp-hle/src/settings/menu.rs
+--- crates/larp-hle/src/settings/menu.rs	2026-12-13 18:20:44.000000000 -0600
 +++ crates/larp-hle/src/settings/menu.rs	2026-12-14 00:04:13.185371907 -0600
 @@ -15,7 +15,9 @@
  use crate::modules::gameinput::mnk;
@@ -983,3 +983,28 @@ diff -ruN '--exclude=target' /tmp/claude-1000/s/852347332567/scratchpad/vodka-or
 +        }
 +    }
  }
+--- apps/larp/build.rs	2026-12-13 18:20:44.000000000 -0600
++++ apps/larp/build.rs	2026-12-15 21:22:15.910996818 -0600
+@@ -36,6 +36,14 @@
+     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKVersion,DATA");
+         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKPath,DATA");
++    } else if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu")
++        && std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
++    {
++        // MinGW: without these exports Windows never loads D3D12\D3D12Core.dll,
++        // and the system runtime may lack Shader Model 6.6 (no host device).
++        let def = Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("agility-exports.def");
++        println!("cargo:rerun-if-changed={}", def.display());
++        println!("cargo:rustc-link-arg-bins={}", def.display());
+     }
+     replacements();
+     build_id();
+--- /dev/null	2026-12-15 00:49:09.478565141 -0600
++++ apps/larp/agility-exports.def	2026-12-15 21:22:15.901393203 -0600
+@@ -0,0 +1,5 @@
++; The Agility SDK markers (src/agility.rs) for MinGW builds: GNU ld reads a
++; .def file given on its command line. MSVC builds use /EXPORT in build.rs.
++EXPORTS
++    D3D12SDKVersion DATA
++    D3D12SDKPath DATA
