@@ -43,7 +43,12 @@ In the launcher
     prologue (the mission "Gone Fishing"); in the game pick Continue. Your own
     save is backed up first (More > Go back to a save backup). More > Share my
     save / Load a save trade saves with friends.
-  - Play together: one of you picks Host, the other Join a friend and types
+  - Play together > Story co-op (Menyoo): play the story together, with
+    missions, objectives, companions and cutscenes synced, no VPN needed.
+    Needs Menyoo DX12 with Online (Get mods > menyoo-dx12, Online zip ticked).
+    In the game press F7 > Online: the host picks Host Session and sends the
+    6-letter invite code, the friend picks Join by Code. Same Menyoo version.
+  - Play together > Shared world (ReVIved-MP): one of you picks Host, the other Join a friend and types
     the host's address. Uses ReVIved-MP (github.com/ReVIvedMP/ReVIved-MP,
     GPL-3.0), downloaded the first time. You share one world; each loads
     their own story save past the prologue. To reach each other, be on the

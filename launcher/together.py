@@ -190,7 +190,7 @@ def client_env(state, base, mods_dir):
 def problem(state, base):
     """Why a together session can't start yet, or ''."""
     s = settings(state)
-    if s["mode"] == "off":
+    if s["mode"] in ("off", "menyoo"):
         return ""
     if not installed(base):
         return "ReVIved-MP isn't downloaded yet."
@@ -403,7 +403,7 @@ def open_window(app, base):
         for k, b in buttons.items():
             b.configure(style="SegOn.TButton" if k == m else "Seg.TButton")
         for w in form.winfo_children():
-            w.grid_remove() if m == "off" else w.grid()
+            w.grid_remove() if m in ("off", "menyoo") else w.grid()
         if m != "join":
             host_label.grid_remove()
             host_entry.grid_remove()
@@ -413,6 +413,12 @@ def open_window(app, base):
                             if m == "host" else "Follow the host's story: start from the host's save")
         if m == "off":
             note.set("PLAY starts the game on your own, as before.")
+        elif m == "menyoo":
+            note.set("Story co-op with Menyoo DX12 (Online build): missions, objectives, story companions and "
+                     "cutscenes sync, and no VPN is needed. PLAY turns Menyoo on. In the game press F7 > Online:\n"
+                     "  - the host picks Host Session (the 6-letter invite code is copied; send it),\n"
+                     "  - the friend picks Join by Code and pastes it.\n"
+                     "Both players need the same Menyoo version. Start missions as the host; guests follow.")
         elif m == "host":
             addrs = my_addresses()
             note.set("PLAY starts your server, then the game. Your friend picks Join and enters "
@@ -424,7 +430,8 @@ def open_window(app, base):
                      "host's latest save first (yours is backed up), so you're both at the same mission: "
                      "one plays it, the other rides along (F8 > Players: F6 takes a seat in their car).")
 
-    for key, label in (("off", "Off"), ("join", "Join a friend"), ("host", "Host")):
+    for key, label in (("off", "Off"), ("menyoo", "Story co-op (Menyoo)"), ("join", "Shared world: Join"),
+                       ("host", "Shared world: Host")):
         b = ttk.Button(row, text=label, command=lambda k=key: (mode.set(k), paint()))
         b.pack(side="left", padx=(0, 2))
         buttons[key] = b
@@ -454,7 +461,7 @@ def open_window(app, base):
 
     def save():
         m = mode.get()
-        if m != "off" and not name.get().strip():
+        if m in ("join", "host") and not name.get().strip():
             messagebox.showinfo("Play together", "Pick a player name (each player needs a different one).", parent=win)
             return
         if m == "join" and not host.get().strip():
@@ -469,7 +476,7 @@ def open_window(app, base):
         def close():
             if win.winfo_exists():
                 win.destroy()
-        if m != "off" and not installed(base):
+        if m in ("join", "host") and not installed(base):
             download(close)
         else:
             close()

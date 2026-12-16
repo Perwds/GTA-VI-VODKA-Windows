@@ -35,7 +35,7 @@ import ui
 WINDOWS = sys.platform == "win32"
 NO_WINDOW = 0x08000000 if WINDOWS else 0  # CREATE_NO_WINDOW
 
-VERSION = "1.4.0"  # Raise it with each release on GitHub (Perwds/GTA-VI-VODKA-Windows).
+VERSION = "1.5.0"  # Raise it with each release on GitHub (Perwds/GTA-VI-VODKA-Windows).
 HOME = Path.home()
 ROOT = Path(__file__).resolve().parent
 LIBRARY = ROOT / "library"
@@ -690,6 +690,7 @@ class App:
     def paint_together(self):
         t = together.settings(self.state)
         self.together_text.set({"off": "",
+                                "menyoo": "Play together: story co-op with Menyoo (in the game: F7 > Online).",
                                 "host": f"Play together: you host, as {t['name']}.",
                                 "join": f"Play together: joining {t['host']} as {t['name']}."}[t["mode"]])
 
@@ -981,7 +982,11 @@ class App:
         opt_env, larp_args, game_args = options.env_and_args(self.state)
         env.update(opt_env)
         mode = together.settings(self.state)["mode"]
-        if mode != "off":
+        revived = mode in ("join", "host")
+        menyoo = self.menyoo_mod() if mode == "menyoo" else None
+        if mode == "menyoo" and not menyoo:
+            return
+        if revived:
             why = together.problem(self.state, REVIVED)
             if why:
                 messagebox.showinfo("Play together", why)
@@ -1012,6 +1017,9 @@ class App:
             note = "without mods"
         else:
             enabled = [n for n in self.mods() if self.state["enabled"].get(n) and not self.no_mods.get()]
+            if menyoo:
+                # Menyoo's co-op build only: other Menyoo copies would load twice.
+                enabled = [n for n in enabled if "menyoo" not in n.lower()] + [menyoo]
             try:
                 warnings = sync_mods(engine["mods"], enabled)
             except OSError as e:
@@ -1021,7 +1029,7 @@ class App:
                 messagebox.showwarning("Mod conflicts", "\n".join(warnings[:20]))
             note = f"with {len(enabled)} mod(s)" if enabled else "with no mods ticked"
         try:
-            together.place_client(REVIVED, engine["mods"], mode != "off")
+            together.place_client(REVIVED, engine["mods"], revived)
         except OSError as e:
             messagebox.showerror("Play together", f"Could not place the ReVIved-MP client: {e}")
             return
@@ -1037,8 +1045,10 @@ class App:
                                      f"See its log in:\n{REVIVED / 'server-logs'}")
                 return
         self.share_story()
-        if mode != "off":
+        if revived:
             note += ", hosting" if mode == "host" else f", joining {together.settings(self.state)['host']}"
+        elif menyoo:
+            note += ", story co-op: in the game press F7 > Online"
         self.remember()
         self.save_old_log(engine["log"])
         self.play_btn.configure(state="disabled", text="RUNNING")
@@ -1162,6 +1172,22 @@ class App:
                             return clean[-500:] + "\n\nWhat to do: " + hint
                     return clean[-500:]
         return ""
+
+    def menyoo_mod(self):
+        """The library's Menyoo DX12 with Online co-op, or None (after saying why)."""
+        found = [n for n in self.mods() if "menyoo" in n.lower()]
+        def mode_of(n):
+            try:
+                return (LIBRARY / n / "menyooStuff" / "install_mode.txt").read_text().strip()
+            except OSError:
+                return ""
+        online = [n for n in found if mode_of(n) in ("both", "online")]
+        if online:
+            return online[0]
+        messagebox.showinfo("Story co-op", "Story co-op needs Menyoo DX12 with Online (co-op). "
+                            + ("Your copy is the trainer-only build. " if found else "")
+                            + "Click Get mods, find menyoo-dx12 and install it with its Online zip ticked.")
+        return None
 
     def share_story(self):
         """Host mode: serves this PC's save to joining players' launchers."""
