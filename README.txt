@@ -39,6 +39,10 @@ In the launcher
   - Game options: resolution, Series S/X profile, skip intro, V-Sync,
     language, DLSS preset, PlayStation controller and more.
   - Foliage: Full / Less / Low, for more frames.
+  - Clothes & hotkeys (needs Menyoo DX12): copy the nearest person's
+    outfit with Ctrl+O, a random outfit with Ctrl+Shift+O, back to your own
+    character with Ctrl+Shift+P, and more keys you pick; share saved outfits
+    with friends. Ctrl+F7 in the game reloads the keys.
   - More > Skip the prologue: starts the game from a save just past the
     prologue (the mission "Gone Fishing"); in the game pick Continue. Your own
     save is backed up first (More > Go back to a save backup). More > Share my

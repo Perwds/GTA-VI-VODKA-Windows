@@ -23,6 +23,7 @@ import zipfile
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
+import clothes
 import getmods
 import options
 import pcinfo
@@ -35,7 +36,7 @@ import ui
 WINDOWS = sys.platform == "win32"
 NO_WINDOW = 0x08000000 if WINDOWS else 0  # CREATE_NO_WINDOW
 
-VERSION = "1.5.0"  # Raise it with each release on GitHub (Perwds/GTA-VI-VODKA-Windows).
+VERSION = "1.6.0"  # Raise it with each release on GitHub (Perwds/GTA-VI-VODKA-Windows).
 HOME = Path.home()
 ROOT = Path(__file__).resolve().parent
 LIBRARY = ROOT / "library"
@@ -477,6 +478,7 @@ class App:
         bottom = ttk.Frame(page)
         bottom.pack(fill="x", pady=(16, 0))
         ttk.Button(bottom, text="＋  Get mods", command=self.get_mods).pack(side="left")
+        ttk.Button(bottom, text="👕  Clothes & hotkeys", command=self.open_clothes).pack(side="left", padx=(8, 0))
         more = ttk.Button(bottom, text="More  ▾", command=lambda: self.show_more(more))
         more.pack(side="left", padx=8)
         self.play_btn = ttk.Button(bottom, text="▶   PLAY", style="Accent.TButton", command=self.play)
@@ -499,6 +501,7 @@ class App:
         self.more_menu.add_command(label="Open mods library", command=lambda: self.open_path(LIBRARY))
         self.more_menu.add_command(label="Open game log", command=self.open_log)
         self.more_menu.add_separator()
+        self.more_menu.add_command(label="👕  Clothes & hotkeys…", command=self.open_clothes)
         self.more_menu.add_command(label="⏭  Skip the prologue", command=lambda: self.save_actions().skip_prologue())
         self.more_menu.add_command(label="Load a save…", command=lambda: self.save_actions().load_other())
         self.more_menu.add_command(label="Share my save", command=lambda: self.save_actions().share())
@@ -1017,6 +1020,10 @@ class App:
             note = "without mods"
         else:
             enabled = [n for n in self.mods() if self.state["enabled"].get(n) and not self.no_mods.get()]
+            # ReVIved-MP is placed by Play together itself (Shared world) and only
+            # then: a copy added to the library would load beside Menyoo's co-op
+            # (two mods moving the same players) and fill mods with its server.
+            enabled = [n for n in enabled if "revived" not in n.lower()]
             if menyoo:
                 # Menyoo's co-op build only: other Menyoo copies would load twice.
                 enabled = [n for n in enabled if "menyoo" not in n.lower()] + [menyoo]
@@ -1183,11 +1190,25 @@ class App:
                 return ""
         online = [n for n in found if mode_of(n) in ("both", "online")]
         if online:
+            try:
+                clothes.write_hotkeys(LIBRARY / online[0] / "menyooStuff", clothes.current(self.state))
+            except OSError:
+                pass
             return online[0]
         messagebox.showinfo("Story co-op", "Story co-op needs Menyoo DX12 with Online (co-op). "
                             + ("Your copy is the trainer-only build. " if found else "")
                             + "Click Get mods, find menyoo-dx12 and install it with its Online zip ticked.")
         return None
+
+    def open_clothes(self):
+        found = [n for n in self.mods() if "menyoo" in n.lower()]
+        if not found:
+            messagebox.showinfo("Clothes & hotkeys", "This uses Menyoo DX12. Click Get mods, find "
+                                "menyoo-dx12 and install it first.")
+            return
+        live = ENGINES[self.engine.get()]["mods"] / "menyooStuff"
+        stuff = [LIBRARY / n / "menyooStuff" for n in found] + ([live] if live.is_dir() else [])
+        clothes.open_window(self, stuff, HOME / "Downloads", self.open_path)
 
     def share_story(self):
         """Host mode: serves this PC's save to joining players' launchers."""
