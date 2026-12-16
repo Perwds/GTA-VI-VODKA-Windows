@@ -26,6 +26,7 @@ from tkinter import filedialog, messagebox, ttk
 import getmods
 import options
 import pcinfo
+import settings_editor
 import together
 import updater
 import ui
@@ -33,7 +34,7 @@ import ui
 WINDOWS = sys.platform == "win32"
 NO_WINDOW = 0x08000000 if WINDOWS else 0  # CREATE_NO_WINDOW
 
-VERSION = "1.1.1"  # Raise it with each release on GitHub (Perwds/GTA-VI-VODKA-Windows).
+VERSION = "1.2.0"  # Raise it with each release on GitHub (Perwds/GTA-VI-VODKA-Windows).
 HOME = Path.home()
 ROOT = Path(__file__).resolve().parent
 LIBRARY = ROOT / "library"
@@ -87,6 +88,14 @@ FOLIAGE_HINT = {
 
 
 UNTESTED_KEYS = {"grass_lod", "tree_quality", "shadow_grass_shadows", "tree_tessellation_enabled"}
+# Keys of settings.ini's [picture] section; the rest are in [untested].
+PICTURE_KEYS = {"traffic_density", "crowd_density", "draw_scale", "language", "resolution", "frame_rate",
+                "upscaler", "upscaler_mode", "upscaler_sharpening", "upscaler_sharpener", "hud_placement",
+                "hud_scale", "exposure", "frame_generation", "frame_generator", "reflex", "antilag2",
+                "frame_warp", "texture_detail", "nvapi_cvv", "first_person", "first_person_fov", "scaling_mode",
+                "taa", "motion_blur", "motion_blur_limit", "motion_blur_scale", "gamma", "sync_interval",
+                "panel_scale", "ray_reconstruction", "display_mode", "hdr", "depth_of_field", "vignette",
+                "aim_vignette", "dark_edges", "heat_haze"}
 
 
 # Errors in the game log and what fixes them, for the "game stopped" message.
@@ -120,7 +129,7 @@ def write_settings(path, values):
         else:
             # An older file without this key: add it to its section ([picture]
             # for the picked settings; the foliage keys are all in [untested]).
-            section = "[untested]" if key in UNTESTED_KEYS else "[picture]"
+            section = "[picture]" if key in PICTURE_KEYS else "[untested]"
             at = next((i for i, l in enumerate(lines) if l.strip().lower() == section), None)
             if at is None:
                 lines += ["", section]
@@ -438,9 +447,20 @@ class App:
         self.foliage_hint = ttk.Label(fol, style="Small.TLabel")
         self.foliage_hint.pack(side="left", padx=(12, 0))
         self.paint_foliage()
-        ttk.Button(fol, text="⚡  Optimize for my PC", command=lambda: self.tune(force=True)).pack(side="right")
-        ttk.Button(fol, text="⚙  Game options", command=lambda: options.open_window(self)).pack(side="right", padx=(0, 8))
-        ttk.Button(fol, text="👥  Play together", command=lambda: together.open_window(self, REVIVED)).pack(side="right", padx=(0, 8))
+        opt = ttk.Frame(page)
+        opt.pack(fill="x", pady=(12, 0))
+        ttk.Label(opt, text="Aim for", style="Heading.TLabel").pack(side="left")
+        self.goal = tk.StringVar(value=self.state.get("goal", "Balanced"))
+        if self.goal.get() not in pcinfo.GOALS:
+            self.goal.set("Balanced")
+        goal_box = ttk.Combobox(opt, textvariable=self.goal, values=list(pcinfo.GOALS), state="readonly", width=12)
+        goal_box.pack(side="left", padx=(12, 8))
+        goal_box.bind("<<ComboboxSelected>>", lambda e: (self.state.__setitem__("goal", self.goal.get()),
+                                                         self.tune(force=True)))
+        ttk.Button(opt, text="⚡  Optimize for my PC", command=lambda: self.tune(force=True)).pack(side="left")
+        ttk.Button(opt, text="👥  Play together", command=lambda: together.open_window(self, REVIVED)).pack(side="right")
+        ttk.Button(opt, text="⚙  Game options", command=lambda: options.open_window(self)).pack(side="right", padx=(0, 8))
+        ttk.Button(opt, text="🎛  All settings", command=self.open_all_settings).pack(side="right", padx=(0, 8))
         summary = (self.state.get("tuned") or {}).get("summary", "")
         self.tuned_text = tk.StringVar(value=("Set for this PC: " + summary) if summary else
                                        "Optimize checks your graphics card, CPU and RAM and picks the fastest settings.")
@@ -611,7 +631,7 @@ class App:
         fp = pcinfo.fingerprint(info)
         tuned = self.state.get("tuned") or {}
         if force or tuned.get("for") != fp:
-            best = pcinfo.best_settings(info)
+            best = pcinfo.best_settings(info, self.state.get("goal", "Balanced"))
             tuned = {"for": fp, "pending": True, **best}
             self.state["tuned"] = tuned
             self.state["foliage"] = best["foliage"]
@@ -626,6 +646,14 @@ class App:
                                     "You can still change any of it in the game's F10 menu.")
         self.tuned_text.set("Set for this PC: " + tuned.get("summary", ""))
         return tuned
+
+    def open_all_settings(self):
+        files = settings_files(ENGINES[self.engine.get()])
+        settings_editor.open_window(self, files[0] if files else None, self.save_all_settings)
+
+    @staticmethod
+    def save_all_settings(path, changes):
+        write_settings(path, changes)
 
     def write_tuned(self):
         """Writes the picked settings into settings.ini if it exists yet."""
@@ -1026,7 +1054,8 @@ class App:
         else:
             env.pop("LARP_SHADER_REPLACE", None)
             note += " (no shader fixes: vodka\\bin\\shader-replace is missing)"
-        env.setdefault("LARP_FRAME_RATE", "60")
+        if not settings_files(engine):
+            env.setdefault("LARP_FRAME_RATE", "60")  # First start; then settings.ini's frame_rate.
         env.setdefault("LARP_PROMPTS", "auto")
         env.setdefault("LARP_PIPELINE_WORKERS", str(min(16, max(4, (os.cpu_count() or 8) // 2))))
         upscaler = (tuned.get("settings") or {}).get("upscaler", "fsr")

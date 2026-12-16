@@ -167,38 +167,104 @@ def _gpu_tier(info):
     return tier
 
 
-def best_settings(info):
+GOALS = {"Quality": 1, "Balanced": 0, "Performance": -1, "Max FPS": -2}
+
+# The title's quality levels for each effective tier (0 weakest .. 3 strongest).
+# "default" keeps the title's own (its Xbox Series X look).
+LEVELS = {
+    #                         0           1          2          3
+    "directional_shadow_quality": ("low", "medium", "high", "default"),
+    "local_shadow_quality": ("low", "low", "medium", "default"),
+    "shadow_soft_shadows": ("low", "medium", "high", "default"),
+    "global_illumination_quality": ("low", "medium", "high", "default"),
+    "lighting_quality": ("medium", "medium", "high", "default"),
+    "reflection_quality": ("low", "medium", "high", "default"),
+    "mirror_quality": ("low", "low", "medium", "default"),
+    "volumetrics_quality": ("low", "low", "medium", "default"),
+    "volumetrics_lighting_quality": ("low", "low", "medium", "default"),
+    "particle_quality": ("low", "medium", "high", "default"),
+    "water_quality": ("low", "medium", "high", "default"),
+    "water_simulation_quality": ("low", "medium", "high", "default"),
+    "water_lighting_quality": ("low", "medium", "high", "default"),
+    "hair_simulation_quality": ("low", "low", "medium", "default"),
+    "tessellation": ("low", "medium", "high", "default"),
+    "pom_quality": ("low", "medium", "high", "default"),
+    "decal_quality": ("low", "medium", "high", "default"),
+    "imposter_quality": ("low", "medium", "default", "default"),
+    "ssro_sample_count": ("1", "2", "4", "default"),
+    "object_detail_distance": ("0.5", "0.75", "1", "default"),
+    "vrs_enabled": ("on", "on", "default", "default"),
+    "rt_directional_shadows": ("low", "low", "medium", "default"),
+    "rt_local_shadows": ("low", "low", "medium", "default"),
+    "bvh_quality": ("low", "medium", "high", "default"),
+}
+
+
+def _frame_gen(info, tier):
+    """(frame_generation, frame_generator) worth turning on, or ("off", "default").
+    DLSS frame generation needs an RTX 40 or 50 card; FSR's works on the rest."""
+    name = info["gpu"].upper()
+    m = re.search(r"RTX\s*(\d{2})\d{2}", name)
+    if info["vendor"] == "nvidia" and m and int(m.group(1)) >= 40:
+        return "2x", "dlss"
+    if info["vendor"] == "amd" and tier >= 1 and info["vram_gb"] >= 8:
+        return "2x", "fsr"
+    return "off", "default"
+
+
+def best_settings(info, goal="Balanced"):
     """settings.ini values, the foliage level, start-up variables for a first
-    start (before settings.ini exists) and a one-line summary."""
-    tier = _gpu_tier(info)
+    start (before settings.ini exists) and a one-line summary. `goal` moves
+    every choice toward looks (Quality) or speed (Performance, Max FPS)."""
+    hw = _gpu_tier(info)
+    tier = max(0, min(3, hw + GOALS.get(goal, 0)))
     rtx = info["vendor"] == "nvidia" and "RTX" in info["gpu"].upper()
     vram, ram, threads = info["vram_gb"], info["ram_gb"], info["threads"]
-    mode = {3: "balanced", 2: "performance", 1: "performance", 0: "ultra performance"}[tier]
+    mode = {3: "quality" if goal == "Quality" and hw >= 3 else "balanced", 2: "performance",
+            1: "performance", 0: "ultra performance"}[tier]
     textures = "full" if vram >= 12 else "1 level down" if vram >= 8 else "2 levels down"
     if ram and ram < 16 and textures == "full":
         textures = "1 level down"
+    if goal == "Max FPS" and textures == "full" and vram < 16:
+        textures = "1 level down"
     draw = {3: "default", 2: "90%", 1: "70%", 0: "50%"}[tier]
-    crowd = "default" if threads >= 12 and tier >= 2 else "75%" if threads >= 8 else "50%"
+    crowd = ("default" if threads >= 12 and tier >= 2 else "75%" if threads >= 8 and tier >= 1 else "50%")
     foliage = {3: "Full", 2: "Less", 1: "Low", 0: "Low"}[tier]
+    fg, generator = _frame_gen(info, tier)
+    if goal == "Quality" and tier >= 3:
+        fg = "off"  # Real frames only: the card has the headroom.
     settings = {
         "upscaler": "dlss" if rtx else "fsr",
         "upscaler_mode": mode,
         "texture_detail": textures,
-        "reflex": "on" if info["vendor"] == "nvidia" else "default",
+        "reflex": ("boost" if goal == "Max FPS" else "on") if info["vendor"] == "nvidia" else "default",
+        "antilag2": "on" if info["vendor"] == "amd" and fg == "off" else "default",
+        "frame_rate": "60",
+        "frame_generation": fg,
+        "frame_generator": generator,
         "draw_scale": draw,
         "crowd_density": crowd,
         "traffic_density": crowd,
+        "motion_blur": "default",
     }
-    scale = {"balanced": "0.58", "performance": "0.5", "ultra performance": "0.333"}[mode]
-    env = {"LARP_UPSCALER": settings["upscaler"], "LARP_UPSCALER_SCALE": scale}
+    for key, levels in LEVELS.items():
+        settings[key] = levels[tier]
+    if vram and vram < 8:
+        settings["texture_streaming_quality"] = "low"
+        settings["hair_gpu_memory_budget"] = "default"
+    scale = {"quality": "0.67", "balanced": "0.58", "performance": "0.5", "ultra performance": "0.333"}[mode]
+    env = {"LARP_UPSCALER": settings["upscaler"], "LARP_UPSCALER_SCALE": scale, "LARP_FRAME_RATE": "60"}
     if rtx:
-        env["LARP_REFLEX"] = "on"
-    level = ["weak", "entry-level", "mid-range", "strong"][tier]
-    summary = (f"{info['gpu']} ({vram} GB, {level}), {threads} threads, {ram} GB RAM: "
-               f"{'DLSS' if rtx else 'FSR'} {mode}, "
+        env["LARP_REFLEX"] = settings["reflex"]
+    level = ["weak", "entry-level", "mid-range", "strong"][hw]
+    looks = ["low", "medium", "high", "full"][tier]
+    summary = (f"{info['gpu']} ({vram} GB, {level}), {threads} threads, {ram} GB RAM. Goal {goal}: "
+               f"{'DLSS' if rtx else 'FSR'} {mode}"
+               + (f" + frame generation {fg}" if fg != "off" else "")
+               + f", {looks} effects, "
                f"{'full textures' if textures == 'full' else 'textures ' + textures}, foliage {foliage}")
     return {"settings": settings, "foliage": foliage, "env": env, "summary": summary,
-            "tier": tier}
+            "tier": tier, "goal": goal}
 
 
 def fingerprint(info):

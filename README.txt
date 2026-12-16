@@ -31,6 +31,11 @@ First start
   - The game then builds its shaders: 5 to 15 minutes the first time only.
 
 In the launcher
+  - Aim for Quality / Balanced / Performance / Max FPS, then Optimize for my
+    PC: it sets upscaling, frame generation, shadows, lighting, water,
+    effects, draw distance and more for your graphics card.
+  - All settings: every graphics and game setting (over 100), grouped and
+    searchable, the same as the in-game F10 menu.
   - Game options: resolution, Series S/X profile, skip intro, V-Sync,
     language, DLSS preset, PlayStation controller and more.
   - Foliage: Full / Less / Low, for more frames.
