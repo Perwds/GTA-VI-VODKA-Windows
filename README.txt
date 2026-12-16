@@ -44,6 +44,11 @@ In the launcher
   - Mods: Get mods, tick the ones you want, PLAY copies them in.
   - More > "Start the game when the launcher opens".
 
+Updates
+  - The launcher checks GitHub for a new version each time it opens (the
+    version is shown next to the title) and asks before updating. Updates keep
+    your mods, saves, settings and downloaded files. More > Check for updates.
+
 In the game
   - F10: settings menu (arrows change values, Tab changes page).
   - F9: performance panel (turn on in Game options).

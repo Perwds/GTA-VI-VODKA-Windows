@@ -18,6 +18,7 @@ import zipfile
 from pathlib import Path
 from tkinter import messagebox, ttk
 
+import net
 import ui
 
 API = "https://api.github.com"
@@ -39,17 +40,15 @@ def gh_get(path_or_url, params=None):
     url = path_or_url if path_or_url.startswith("https://") else API + path_or_url
     if params:
         url += "?" + urllib.parse.urlencode(params)
-    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/vnd.github+json"})
     try:
-        with urllib.request.urlopen(req, timeout=20) as r:
-            return json.load(r)
-    except urllib.error.HTTPError as e:
+        return json.loads(net.get(url, {"User-Agent": UA, "Accept": "application/vnd.github+json"}, timeout=20))
+    except net.HTTPStatus as e:
         if e.code == 403:
             raise GitHubError("GitHub's limit for searches was reached. Wait a minute and try again.") from e
         if e.code == 404:
             raise GitHubError("Not found on GitHub.") from e
         raise GitHubError(f"GitHub answered {e.code}.") from e
-    except (urllib.error.URLError, TimeoutError) as e:
+    except (OSError, ValueError) as e:
         raise GitHubError(f"Could not reach GitHub: {e}") from e
 
 
@@ -112,7 +111,20 @@ def download(url, dest, progress=None):
         raise GitHubError("Only downloads from github.com are allowed.")
     req = urllib.request.Request(url, headers={"User-Agent": UA})
     done = 0
-    with urllib.request.urlopen(req, timeout=60) as r, open(dest, "wb") as out:
+    try:
+        r = urllib.request.urlopen(req, timeout=60)
+    except (urllib.error.URLError, OSError) as e:
+        if not (net.WINDOWS and net._cert_problem(e)):
+            raise GitHubError(f"Could not download: {getattr(e, 'reason', e)}") from e
+        try:
+            data = net.get(url, {"User-Agent": UA}, timeout=120, limit=MAX_DOWNLOAD)
+        except (net.HTTPStatus, OSError) as e2:
+            raise GitHubError(f"Could not download: {e2}") from e2
+        Path(dest).write_bytes(data)
+        if progress:
+            progress(len(data), len(data))
+        return
+    with r, open(dest, "wb") as out:
         total = int(r.headers.get("Content-Length") or 0)
         if total > MAX_DOWNLOAD:
             raise GitHubError("The file is larger than 300 MB, which is not a normal mod.")
@@ -154,11 +166,9 @@ PORT_BUILDS = {"VODKA": ("vodka",), "larp": ("cnf",)}
 
 
 def portwatch_catalogue():
-    req = urllib.request.Request(PORTWATCH, headers={"User-Agent": UA})
     try:
-        with urllib.request.urlopen(req, timeout=20) as r:
-            data = json.load(r)
-    except (urllib.error.URLError, TimeoutError, ValueError) as e:
+        data = json.loads(net.get(PORTWATCH, {"User-Agent": UA}, timeout=20))
+    except (net.HTTPStatus, OSError, ValueError) as e:
         raise GitHubError(f"Could not read the PortWatch catalogue: {e}") from e
     items = []
     for m in data.get("mods", []):

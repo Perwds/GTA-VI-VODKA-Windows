@@ -23,6 +23,7 @@ import zipfile
 from pathlib import Path
 from tkinter import messagebox, ttk
 
+import net
 import ui
 
 REPO = "ReVIvedMP/ReVIved-MP"
@@ -58,9 +59,8 @@ def _get(url, accept=None):
     if accept:
         headers["Accept"] = accept
     try:
-        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=120) as r:
-            return r.read()
-    except OSError as e:
+        return net.get(url, headers, timeout=120)
+    except (net.HTTPStatus, OSError) as e:
         raise FetchError(f"Could not download {url.rsplit('/', 1)[-1]}: {e}") from e
 
 

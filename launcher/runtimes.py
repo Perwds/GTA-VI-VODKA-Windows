@@ -6,8 +6,9 @@ VODKA's own launcher (launcher/src-tauri/src/runtimes.rs)."""
 
 import hashlib
 import io
-import urllib.request
 import zipfile
+
+import net
 from pathlib import Path
 
 AGILITY = ("https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.620.2/"
@@ -43,11 +44,9 @@ def _ok(path, sha):
 
 
 def _get(url):
-    req = urllib.request.Request(url, headers={"User-Agent": "gta-vi-launcher"})
     try:
-        with urllib.request.urlopen(req, timeout=60) as r:
-            return r.read()
-    except OSError as e:
+        return net.get(url, timeout=60)
+    except (net.HTTPStatus, OSError) as e:
         raise FetchError(f"Could not download {url.rsplit('/', 1)[-1]}: {e}") from e
 
 

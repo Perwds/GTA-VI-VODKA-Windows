@@ -27,11 +27,13 @@ import getmods
 import options
 import pcinfo
 import together
+import updater
 import ui
 
 WINDOWS = sys.platform == "win32"
 NO_WINDOW = 0x08000000 if WINDOWS else 0  # CREATE_NO_WINDOW
 
+VERSION = "1.1.0"  # Raise it with each release on GitHub (Perwds/GTA-VI-VODKA-Windows).
 HOME = Path.home()
 ROOT = Path(__file__).resolve().parent
 LIBRARY = ROOT / "library"
@@ -85,6 +87,20 @@ FOLIAGE_HINT = {
 
 
 UNTESTED_KEYS = {"grass_lod", "tree_quality", "shadow_grass_shadows", "tree_tessellation_enabled"}
+
+
+# Errors in the game log and what fixes them, for the "game stopped" message.
+KNOWN_ERRORS = [
+    ("shader-replace cannot be read",
+     "the folder vodka\\bin\\shader-replace is missing. Download the whole package again "
+     "(both zips, unzipped into the same place)."),
+    ("Shader Model 6.6",
+     "the graphics card was refused. Make sure vodka\\bin\\D3D12\\D3D12Core.dll exists (the launcher "
+     "downloads it; press PLAY again with internet), then update the graphics driver "
+     "(NVIDIA App / AMD Adrenalin) and Windows."),
+    ("0x887A0004",
+     "Direct3D 12 could not start on this graphics card: update the graphics driver and Windows."),
+]
 
 
 def settings_files(engine):
@@ -359,7 +375,7 @@ class App:
         adopt_existing(self.state)
         self.proc = None
         self.server = None
-        root.title("GTA VI Launcher")
+        root.title(f"GTA VI Launcher {VERSION}")
         root.geometry("560x600")
         root.minsize(460, 460)
         ui.apply(root)
@@ -375,6 +391,8 @@ class App:
         head = ttk.Frame(page)
         head.pack(fill="x")
         ttk.Label(head, text="GTA VI", style="Title.TLabel").pack(side="left")
+        self.version_text = tk.StringVar(value=f"v{VERSION}")
+        ttk.Label(head, textvariable=self.version_text, style="Small.TLabel").pack(side="left", padx=(10, 0), pady=(10, 0))
         seg = ttk.Frame(head, style="Panel.TFrame", padding=3)
         seg.pack(side="right")
         self.seg_buttons = {}
@@ -457,6 +475,7 @@ class App:
         self.more_menu.add_command(label="Open mods library", command=lambda: self.open_path(LIBRARY))
         self.more_menu.add_command(label="Open game log", command=self.open_log)
         self.more_menu.add_separator()
+        self.more_menu.add_command(label="Check for updates", command=lambda: self.check_update(manual=True))
         self.more_menu.add_command(label="Game options…", command=lambda: options.open_window(self))
         self.more_menu.add_command(label="Pick best settings for this PC", command=lambda: self.tune(force=True))
 
@@ -471,11 +490,79 @@ class App:
         """Checks this PC, then starts the game at once when asked to; else
         offers new downloads."""
         self.tune()
+        self.check_update(then=self.after_update_check)
+
+    def after_update_check(self):
         if self.autoplay.get() and self.game.get() and not self.game_running():
             self.play()
             self.status.set(self.status.get() + "  (Starts by itself: turn off under More.)")
         else:
             self.check_new_downloads()
+
+    def check_update(self, manual=False, then=None):
+        """Looks for a newer release on GitHub; offers it. `then` runs after,
+        unless the launcher restarts into the new version."""
+        if not manual:
+            self.status.set("Checking for updates…")
+
+        def work():
+            try:
+                found, err = updater.check(VERSION), ""
+            except updater.UpdateError as e:
+                found, err = None, str(e)
+            self.root.after(0, lambda: done(found, err))
+
+        def done(found, err):
+            if self.status.get() == "Checking for updates…":
+                self.status.set("")
+            if found:
+                self.version_text.set(f"v{VERSION}  ·  v{found['version']} available")
+                notes = found["notes"][:700] + ("…" if len(found["notes"]) > 700 else "")
+                if self.game_running():
+                    if manual:
+                        messagebox.showinfo("Update", f"Version {found['version']} is out. Close the game first, "
+                                            "then use More > Check for updates.")
+                elif messagebox.askyesno(
+                        "Update available",
+                        f"Version {found['version']} is out (you have {VERSION}).\n\n"
+                        + (notes + "\n\n" if notes else "")
+                        + "Update now? Your mods, saves and settings are kept."):
+                    self.install_update(found)
+                    return
+            elif manual:
+                if err:
+                    messagebox.showerror("Update", err)
+                else:
+                    messagebox.showinfo("Update", f"You have the newest version ({VERSION}).")
+            if then:
+                then()
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def install_update(self, found):
+        self.status.set(f"Downloading version {found['version']}…")
+        self.play_btn.configure(state="disabled")
+
+        def work():
+            try:
+                n = updater.apply(found, ROOT.parent, ROOT)
+                self.root.after(0, lambda: finished(n, ""))
+            except updater.UpdateError as e:
+                self.root.after(0, lambda: finished(0, str(e)))
+
+        def finished(n, err):
+            self.play_btn.configure(state="normal")
+            if err:
+                self.status.set("The update failed.")
+                messagebox.showerror("Update", err)
+                return
+            messagebox.showinfo("Update", f"Updated to {found['version']} ({n} files). The launcher restarts now.")
+            self.remember()
+            kw = {"creationflags": 0x00000008 | 0x00000200} if WINDOWS else {"start_new_session": True}
+            subprocess.Popen([sys.executable, str(ROOT / "launcher.py")], cwd=str(ROOT), **kw)
+            self.root.destroy()
+
+        threading.Thread(target=work, daemon=True).start()
 
     # ---- state
     def mods(self):
@@ -950,9 +1037,20 @@ class App:
             try:
                 runtimes.ensure(exe.parent, upscaler,
                                 lambda text: self.root.after(0, lambda: self.status.set(text)))
-            except runtimes.FetchError as e:
+            except (runtimes.FetchError, OSError) as e:
+                err = str(e)
+                if "DirectX 12 runtime" in runtimes.missing(exe.parent, upscaler):
+                    # Without it the game can't use the graphics card (Shader Model 6.6).
+                    def stop():
+                        self.status.set("Could not download the DirectX 12 runtime.")
+                        self.play_btn.configure(state="normal", text="▶   PLAY")
+                        messagebox.showerror("Play", "The game needs Microsoft's DirectX 12 runtime "
+                                             "(vodka\\bin\\D3D12\\D3D12Core.dll), and downloading it failed:\n\n"
+                                             f"{err}\n\nCheck your internet (or antivirus) and press PLAY again.")
+                    self.root.after(0, stop)
+                    return
                 self.root.after(0, lambda: self.status.set(
-                    f"{e} The game starts anyway; check your internet and press PLAY again."))
+                    f"{err} The game starts anyway, without it; press PLAY again later to retry."))
             self.root.after(0, lambda: start())
 
         def start():
@@ -1012,6 +1110,9 @@ class App:
             for line in reversed(lines):
                 clean = re.sub(r"\x1b\[[0-9;]*m", "", line).strip()
                 if re.search(r"\b(ERROR|Error|error:|panicked|failed)\b", clean) and "streamline" not in clean:
+                    for needle, hint in KNOWN_ERRORS:
+                        if needle in "\n".join(lines):
+                            return clean[-500:] + "\n\nWhat to do: " + hint
                     return clean[-500:]
         return ""
 
