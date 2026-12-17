@@ -76,6 +76,10 @@ def apply(root):
     s.configure("Accent.TButton", background=ACCENT, foreground=ON_ACCENT, font=font(12, "bold"), padding=(26, 10))
     s.map("Accent.TButton", background=[("disabled", RAISED), ("pressed", ACCENT_HOVER), ("active", ACCENT_HOVER)],
           foreground=[("disabled", MUTED)])
+    # The PLAY button: Accent's look, its own style so its pulse (fx.Pulse) leaves other buttons alone.
+    s.configure("Play.TButton", background=ACCENT, foreground=ON_ACCENT, font=font(13, "bold"), padding=(30, 12))
+    s.map("Play.TButton", background=[("disabled", RAISED), ("pressed", ACCENT_HOVER), ("active", "#ffb3d9")],
+          foreground=[("disabled", MUTED)])
     s.configure("Link.TButton", background=BG, foreground=ACCENT, padding=(2, 2), font=font(10))
     s.map("Link.TButton", background=[("active", BG)], foreground=[("active", ACCENT_HOVER)])
     s.configure("Seg.TButton", background=PANEL, foreground=MUTED, padding=(16, 6))

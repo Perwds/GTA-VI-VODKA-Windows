@@ -230,9 +230,10 @@ def best_settings(info, goal="Balanced"):
     draw = {3: "default", 2: "90%", 1: "70%", 0: "50%"}[tier]
     crowd = ("default" if threads >= 12 and tier >= 2 else "75%" if threads >= 8 and tier >= 1 else "50%")
     foliage = {3: "Full", 2: "Less", 1: "Low", 0: "Low"}[tier]
-    fg, generator = _frame_gen(info, tier)
-    if goal == "Quality" and tier >= 3:
-        fg = "off"  # Real frames only: the card has the headroom.
+    # Frame generation stays off: turning back on after a teleport it can
+    # freeze the card until the game's 30 s watchdog ends the game. It is in
+    # Game options for anyone who wants it anyway.
+    fg, generator = "off", "default"
     settings = {
         "upscaler": "dlss" if rtx else "fsr",
         "upscaler_mode": mode,

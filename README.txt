@@ -81,6 +81,9 @@ Files
   vodka\logs   play.log, for when something goes wrong
   launcher\launcher.json   the launcher's own choices
 
+Banner art: "Skyline background" by FabinhoSC (CC0), see
+launcher\assets\CREDITS.txt.
+
 Legal: VODKA and larp are free software (GPL-3.0); see vodka\VODKA-BUILD.txt
 and vodka\LICENSE-VODKA.txt. Unofficial; not affiliated with Rockstar Games,
 Take-Two, Microsoft or Xbox. Use only with a copy of the game you own.

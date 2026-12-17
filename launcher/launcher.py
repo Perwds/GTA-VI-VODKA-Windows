@@ -24,6 +24,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 import clothes
+import fx
 import getmods
 import options
 import pcinfo
@@ -36,7 +37,7 @@ import ui
 WINDOWS = sys.platform == "win32"
 NO_WINDOW = 0x08000000 if WINDOWS else 0  # CREATE_NO_WINDOW
 
-VERSION = "1.7.0"  # Raise it with each release on GitHub (Perwds/GTA-VI-VODKA-Windows).
+VERSION = "1.8.0"  # Raise it with each release on GitHub (Perwds/GTA-VI-VODKA-Windows).
 HOME = Path.home()
 ROOT = Path(__file__).resolve().parent
 LIBRARY = ROOT / "library"
@@ -92,6 +93,9 @@ FOLIAGE_HINT = {
 
 
 UNTESTED_KEYS = {"grass_lod", "tree_quality", "shadow_grass_shadows", "tree_tessellation_enabled"}
+# Raised when Optimize picks differently (1.8.0: no frame generation).
+TUNE_VERSION = 2
+
 # Keys of settings.ini's [picture] section; the rest are in [untested].
 PICTURE_KEYS = {"traffic_density", "crowd_density", "draw_scale", "language", "resolution", "frame_rate",
                 "upscaler", "upscaler_mode", "upscaler_sharpening", "upscaler_sharpener", "hud_placement",
@@ -390,9 +394,12 @@ class App:
         self.server = None
         self.story_share = None
         root.title(f"GTA VI Launcher {VERSION}")
-        root.geometry("560x600")
-        root.minsize(460, 460)
+        root.geometry("640x880")
+        root.minsize(520, 700)
         ui.apply(root)
+        fx.fade_in(root)
+        self.banner = fx.Banner(root, "GTA VI", f"VODKA LAUNCHER  ·  v{VERSION}")
+        self.banner.pack(fill="x")
 
         self.engine = tk.StringVar(value=self.state.get("engine", "VODKA"))
         self.game = tk.StringVar(value=self.state.get("game", DEFAULTS["game"]))
@@ -404,9 +411,10 @@ class App:
         # Header: title and which version to start.
         head = ttk.Frame(page)
         head.pack(fill="x")
-        ttk.Label(head, text="GTA VI", style="Title.TLabel").pack(side="left")
         self.version_text = tk.StringVar(value=f"v{VERSION}")
-        ttk.Label(head, textvariable=self.version_text, style="Small.TLabel").pack(side="left", padx=(10, 0), pady=(10, 0))
+        self.version_text.trace_add("write", lambda *_: self.banner.set_subtitle(
+            "VODKA LAUNCHER  ·  " + self.version_text.get()))
+        ttk.Label(head, text="Start with", style="Heading.TLabel").pack(side="left")
         seg = ttk.Frame(head, style="Panel.TFrame", padding=3)
         seg.pack(side="right")
         self.seg_buttons = {}
@@ -481,7 +489,8 @@ class App:
         ttk.Button(bottom, text="👕  Clothes & hotkeys", command=self.open_clothes).pack(side="left", padx=(8, 0))
         more = ttk.Button(bottom, text="More  ▾", command=lambda: self.show_more(more))
         more.pack(side="left", padx=8)
-        self.play_btn = ttk.Button(bottom, text="▶   PLAY", style="Accent.TButton", command=self.play)
+        self.play_btn = ttk.Button(bottom, text="▶   PLAY", style="Play.TButton", command=self.play)
+        self.play_pulse = fx.Pulse(root, "Play.TButton")
         self.play_btn.pack(side="right")
         self.status = tk.StringVar(value="")
         ttk.Label(page, textvariable=self.status, style="Small.TLabel", wraplength=500).pack(anchor="w", pady=(10, 0))
@@ -643,9 +652,10 @@ class App:
             return self.state.get("tuned") or {}
         fp = pcinfo.fingerprint(info)
         tuned = self.state.get("tuned") or {}
-        if force or tuned.get("for") != fp:
+        # TUNE_VERSION: picks made by an older launcher are made again once.
+        if force or tuned.get("for") != fp or tuned.get("v") != TUNE_VERSION:
             best = pcinfo.best_settings(info, self.state.get("goal", "Balanced"))
-            tuned = {"for": fp, "pending": True, **best}
+            tuned = {"for": fp, "v": TUNE_VERSION, "pending": True, **best}
             self.state["tuned"] = tuned
             self.state["foliage"] = best["foliage"]
             self.foliage.set(best["foliage"])
@@ -1058,7 +1068,7 @@ class App:
             note += ", story co-op: in the game press F7 > Online"
         self.remember()
         self.save_old_log(engine["log"])
-        self.play_btn.configure(state="disabled", text="RUNNING")
+        self.play_btn.configure(state="disabled", text="RUNNING"); self.play_pulse.stop()
         if not WINDOWS:
             log = open(RUN_LOG, "w")
             # run.sh keeps what follows the game in its own `--` for larp.exe.
@@ -1107,7 +1117,7 @@ class App:
                     # Without it the game can't use the graphics card (Shader Model 6.6).
                     def stop():
                         self.status.set("Could not download the DirectX 12 runtime.")
-                        self.play_btn.configure(state="normal", text="▶   PLAY")
+                        self.play_btn.configure(state="normal", text="▶   PLAY"); self.play_pulse.start()
                         messagebox.showerror("Play", "The game needs Microsoft's DirectX 12 runtime "
                                              "(vodka\\bin\\D3D12\\D3D12Core.dll), and downloading it failed:\n\n"
                                              f"{err}\n\nCheck your internet (or antivirus) and press PLAY again.")
@@ -1126,7 +1136,7 @@ class App:
             except OSError as e:
                 log.close()
                 self.status.set(f"Could not start the game: {e}")
-                self.play_btn.configure(state="normal", text="▶   PLAY")
+                self.play_btn.configure(state="normal", text="▶   PLAY"); self.play_pulse.start()
                 return
             self.status.set(f"Starting VODKA {note}. The first start builds shaders: 5 to 15 minutes.")
             threading.Thread(target=self.watch, args=(self.proc, log), daemon=True).start()
@@ -1155,7 +1165,7 @@ class App:
 
         def show():
             self.status.set(msg)
-            self.play_btn.configure(state="normal", text="▶   PLAY")
+            self.play_btn.configure(state="normal", text="▶   PLAY"); self.play_pulse.start()
             if reason and messagebox.askyesno(
                     "The game stopped", f"The game stopped with code {code}. Its last error:\n\n{reason}\n\n"
                     "Open the game log?"):

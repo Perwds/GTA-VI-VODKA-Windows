@@ -23,6 +23,8 @@ OPTIONS = [
     ("skip_intro", "Skip intro videos", "Goes straight to the title screen.", True, None, "Game"),
     ("game_language", "Game language", "Auto uses your PC's language.", "auto", LANGUAGES, "Game"),
     ("weather_fix", "Weather fix", "Works around weather that stays stuck.", False, None, "Game"),
+    ("frame_generation", "Frame generation", "Extra in-between frames (RTX 40/50, or FSR). Can freeze and "
+     "crash the game after a teleport, so it's off by default.", "off", ["off", "2x", "3x", "4x"], "Performance"),
     ("dlss_preset", "DLSS preset", "K is the default; J softer, L/M sharper (newer cards).",
      "default", ["default", "J", "K", "L", "M"], "Performance"),
     ("async_compute", "Async compute", "Faster on most cards; turn off if it flickers.", True, None, "Performance"),
@@ -73,6 +75,8 @@ def env_and_args(state):
     if o["subrender_workers"] != DEFAULTS["subrender_workers"]:
         env["LARP_SUBRENDER_WORKERS"] = o["subrender_workers"]
     env["LARP_PIPELINE_SAVE_WAIT_S"] = o["shader_save_wait"]
+    # Always set: the start scripts would otherwise turn it on (2x on NVIDIA).
+    env["LARP_FRAME_GENERATION"] = o["frame_generation"]
     if o["lazy_pipelines"]:
         env["LARP_LAZY_PIPELINES"] = "1"
     env["LARP_PERF_OVERLAY"] = "1" if o["perf_overlay"] else "0"

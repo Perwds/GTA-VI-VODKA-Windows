@@ -1,0 +1,9 @@
+Launcher banner art
+
+"Skyline background" (Background City Skyline) by FabinhoSC
+https://opengameart.org/content/skyline-background
+License: CC0 (public domain); the author asks for no credit, given anyway.
+
+Used: the layers Atmosfere_04 (sky), Back_04, Front_02 (the skyline) and
+Water_01, cropped to rows 11-155 and scaled 2x (nearest neighbour). The
+launcher loops the water slowly and blinks the tower's antenna light.
