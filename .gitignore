@@ -15,3 +15,4 @@ vodka/bin/dlss/
 vodka/bin/fsr/
 vodka/bin/mods/*
 !vodka/bin/mods/.keep
+engines/

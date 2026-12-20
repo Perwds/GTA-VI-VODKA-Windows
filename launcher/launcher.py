@@ -23,6 +23,7 @@ import zipfile
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
+import bogdy
 import clothes
 import fx
 import getmods
@@ -37,7 +38,7 @@ import ui
 WINDOWS = sys.platform == "win32"
 NO_WINDOW = 0x08000000 if WINDOWS else 0  # CREATE_NO_WINDOW
 
-VERSION = "1.8.0"  # Raise it with each release on GitHub (Perwds/GTA-VI-VODKA-Windows).
+VERSION = "1.9.0"  # Raise it with each release on GitHub (Perwds/GTA-VI-VODKA-Windows).
 HOME = Path.home()
 ROOT = Path(__file__).resolve().parent
 LIBRARY = ROOT / "library"
@@ -57,6 +58,15 @@ if WINDOWS:
             "mods": VODKA / "bin" / "mods",
             "log": VODKA / "logs" / "play.log",
             "data": VODKA / "data",
+        },
+        # A fork of VODKA for AMD Radeon cards, downloaded when first chosen (bogdy.py).
+        "VIctory Bogdy (AMD)": {
+            "script": ROOT.parent / "engines" / "victory-bogdy" / "victory-amd.exe",
+            "mods": ROOT.parent / "engines" / "victory-bogdy" / "mods",
+            "log": ROOT.parent / "engines" / "victory-bogdy" / "logs" / "launcher-run.log",
+            "data": ROOT.parent / "engines" / "victory-bogdy" / "data",
+            "kind": "bogdy",
+            "download": True,
         },
     }
 else:
@@ -154,7 +164,7 @@ DEFAULTS = {
     "enabled": {},
     "order": [],
     "no_mods": False,
-    "autoplay": True,
+    "autoplay": False,
     "foliage": "Full",
 }
 # Files a mod's archive may carry that are not part of the mod.
@@ -418,7 +428,8 @@ class App:
         seg = ttk.Frame(head, style="Panel.TFrame", padding=3)
         seg.pack(side="right")
         self.seg_buttons = {}
-        installed = [n for n in ENGINES if ENGINES[n]["script"].exists()] or list(ENGINES)
+        installed = [n for n in ENGINES if ENGINES[n]["script"].exists() or ENGINES[n].get("download")] \
+            or list(ENGINES)
         if self.engine.get() not in installed:
             self.engine.set(installed[0])
         for name in (installed if len(installed) > 1 else []):
@@ -502,7 +513,7 @@ class App:
         self.more_menu.add_separator()
         self.more_menu.add_checkbutton(label="Start without any mods", variable=self.no_mods,
                                        command=self.refresh)
-        self.autoplay = tk.BooleanVar(value=self.state.get("autoplay", True))
+        self.autoplay = tk.BooleanVar(value=self.state.get("autoplay", False))
         self.more_menu.add_checkbutton(label="Start the game when the launcher opens", variable=self.autoplay,
                                        command=self.remember)
         self.more_menu.add_command(label="Change game folder…", command=self.pick_game)
@@ -517,6 +528,8 @@ class App:
         self.more_menu.add_command(label="Go back to a save backup…", command=lambda: self.save_actions().restore())
         self.more_menu.add_separator()
         self.more_menu.add_command(label="Check for updates", command=lambda: self.check_update(manual=True))
+        if "VIctory Bogdy (AMD)" in ENGINES:
+            self.more_menu.add_command(label="Update VIctory Bogdy (AMD)…", command=self.install_bogdy)
         self.more_menu.add_command(label="Game options…", command=lambda: options.open_window(self))
         self.more_menu.add_command(label="Pick best settings for this PC", command=lambda: self.tune(force=True))
 
@@ -979,6 +992,9 @@ class App:
             if not self.game.get():
                 return
         game = Path(self.game.get())
+        if engine.get("kind") == "bogdy" and not engine["script"].exists():
+            self.install_bogdy(then=self.play)
+            return
         if not engine["script"].exists():
             messagebox.showerror("Play", f"{self.engine.get()} is not installed:\n{engine['script']}")
             return
@@ -1079,6 +1095,27 @@ class App:
             self.status.set(f"Starting {self.engine.get()} {note}. The first start can take a few minutes.")
             threading.Thread(target=self.watch, args=(self.proc, log), daemon=True).start()
             return
+        if engine.get("kind") == "bogdy":
+            # VIctory Bogdy's own start script sets its AMD tuning; the launcher's
+            # VODKA switches (LARP_*) don't apply to it.
+            root_ = engine["script"].parent
+            console = options.current(self.state)["console"]
+            cmd = bogdy.command(root_, game_exe.parent, console=console,
+                                intro=not options.current(self.state)["skip_intro"])
+            engine["log"].parent.mkdir(parents=True, exist_ok=True)
+            log = open(engine["log"], "w")
+            try:
+                self.proc = subprocess.Popen(cmd, cwd=str(root_), stdout=log, stderr=subprocess.STDOUT,
+                                             stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
+            except OSError as e:
+                log.close()
+                self.status.set(f"Could not start VIctory Bogdy: {e}")
+                self.play_btn.configure(state="normal", text="▶   PLAY"); self.play_pulse.start()
+                return
+            self.status.set(f"Starting VIctory Bogdy {bogdy.installed(root_) or ''} {note}. "
+                            "The first start prepares shaders: it can take a while.")
+            threading.Thread(target=self.watch, args=(self.proc, log), daemon=True).start()
+            return
         # Windows: larp.exe runs the game itself, after the files it needs from
         # Microsoft, NVIDIA or AMD are there (downloaded once).
         exe = engine["script"]
@@ -1175,7 +1212,12 @@ class App:
     def last_error(self):
         """The game log's last error line, without colour codes, for the user."""
         import re
-        paths = [ENGINES[self.engine.get()]["log"], RUN_LOG]
+        engine = ENGINES[self.engine.get()]
+        paths = [engine["log"], RUN_LOG]
+        if engine.get("kind") == "bogdy":
+            newest = bogdy.newest_log(engine["script"].parent)
+            if newest:
+                paths.insert(0, newest)
         for path in paths:
             try:
                 lines = path.read_text(errors="replace").splitlines()[-400:]
@@ -1219,6 +1261,38 @@ class App:
         live = ENGINES[self.engine.get()]["mods"] / "menyooStuff"
         stuff = [LIBRARY / n / "menyooStuff" for n in found] + ([live] if live.is_dir() else [])
         clothes.open_window(self, stuff, HOME / "Downloads", self.open_path)
+
+    def install_bogdy(self, then=None):
+        """Downloads (or updates) VIctory Bogdy, with the player's OK first."""
+        root_ = ENGINES["VIctory Bogdy (AMD)"]["script"].parent
+        have = bogdy.installed(root_)
+        if not messagebox.askyesno(
+                "VIctory Bogdy (AMD)",
+                ("Check for a newer VIctory Bogdy engine and download it?" if have else
+                 "VIctory Bogdy is a version of VODKA made for AMD Radeon cards (free software, GPL-3.0, "
+                 "by victory-bogdy). It isn't downloaded yet: about 160 MB from git.victorybogdy.com, "
+                 "checked against the release's SHA-256 list.\n\nDownload it now?")):
+            return
+        self.play_btn.configure(state="disabled")
+
+        def work():
+            try:
+                v = bogdy.install(root_, lambda t: self.root.after(0, lambda: self.status.set(t)))
+                self.root.after(0, lambda: done(v, ""))
+            except bogdy.BogdyError as e:
+                self.root.after(0, lambda: done(None, str(e)))
+
+        def done(version, err):
+            self.play_btn.configure(state="normal")
+            if err:
+                self.status.set("VIctory Bogdy was not installed.")
+                messagebox.showerror("VIctory Bogdy (AMD)", err)
+                return
+            self.status.set(f"VIctory Bogdy {version} is ready.")
+            if then:
+                then()
+
+        threading.Thread(target=work, daemon=True).start()
 
     def share_story(self):
         """Host mode: serves this PC's save to joining players' launchers."""

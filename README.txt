@@ -31,6 +31,10 @@ First start
   - The game then builds its shaders: 5 to 15 minutes the first time only.
 
 In the launcher
+  - AMD Radeon card? Pick "VIctory Bogdy (AMD)" at the top: a version of
+    VODKA made for AMD cards (GPL-3.0, by victory-bogdy; source on Radicle,
+    rad:zAcnoYcDAjaT2pVwiEwrtdHZ2DRk). The first PLAY downloads it (about
+    160 MB, checked by SHA-256) into engines\victory-bogdy.
   - Aim for Quality / Balanced / Performance / Max FPS, then Optimize for my
     PC: it sets upscaling, frame generation, shadows, lighting, water,
     effects, draw distance and more for your graphics card.
