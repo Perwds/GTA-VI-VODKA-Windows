@@ -38,7 +38,7 @@ import ui
 WINDOWS = sys.platform == "win32"
 NO_WINDOW = 0x08000000 if WINDOWS else 0  # CREATE_NO_WINDOW
 
-VERSION = "1.10.0"  # Raise it with each release on GitHub (Perwds/GTA-VI-VODKA-Windows).
+VERSION = "1.10.1"  # Raise it with each release on GitHub (Perwds/GTA-VI-VODKA-Windows).
 HOME = Path.home()
 ROOT = Path(__file__).resolve().parent
 LIBRARY = ROOT / "library"
@@ -164,7 +164,7 @@ DEFAULTS = {
     "enabled": {},
     "order": [],
     "no_mods": False,
-    "autoplay": False,
+    "start_on_open": False,
     "foliage": "Full",
 }
 # Files a mod's archive may carry that are not part of the mod.
@@ -548,7 +548,7 @@ class App:
         self.more_menu.add_separator()
         self.more_menu.add_checkbutton(label="Start without any mods", variable=self.no_mods,
                                        command=self.refresh)
-        self.autoplay = tk.BooleanVar(value=self.state.get("autoplay", False))
+        self.autoplay = tk.BooleanVar(value=self.state.get("start_on_open", False))
         self.more_menu.add_checkbutton(label="Start the game when the launcher opens", variable=self.autoplay,
                                        command=self.remember)
         self.more_menu.add_command(label="Change game folder…", command=self.pick_game)
@@ -760,7 +760,8 @@ class App:
         self.state["game"] = self.game.get()
         self.state["no_mods"] = self.no_mods.get()
         if hasattr(self, "autoplay"):
-            self.state["autoplay"] = self.autoplay.get()
+            self.state["start_on_open"] = self.autoplay.get()
+            self.state.pop("autoplay", None)  # Old name; ignored since 1.10.1.
         self.state["order"] = self.mods()
         save_state(self.state)
 
