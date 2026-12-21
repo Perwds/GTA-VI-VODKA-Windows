@@ -26,7 +26,9 @@ from tkinter import filedialog, messagebox, ttk
 import bogdy
 import clothes
 import fx
+import engineup
 import getmods
+import updates
 import options
 import pcinfo
 import saves
@@ -38,7 +40,7 @@ import ui
 WINDOWS = sys.platform == "win32"
 NO_WINDOW = 0x08000000 if WINDOWS else 0  # CREATE_NO_WINDOW
 
-VERSION = "1.10.2"  # Raise it with each release on GitHub (Perwds/GTA-VI-VODKA-Windows).
+VERSION = "1.11.0"  # Raise it with each release on GitHub (Perwds/GTA-VI-VODKA-Windows).
 HOME = Path.home()
 ROOT = Path(__file__).resolve().parent
 LIBRARY = ROOT / "library"
@@ -492,7 +494,7 @@ class App:
         ttk.Label(under, text="Click to turn on or off. Right-click for more.",
                   style="Small.TLabel").pack(side="left")
         ttk.Button(under, text="🗑  Remove", command=self.remove).pack(side="right")
-        self.update_btn = ttk.Button(under, text="⟳  Update mods", command=self.check_mod_updates)
+        self.update_btn = ttk.Button(under, text="⟳  Updates", command=self.open_updates)
         self.update_btn.pack(side="right", padx=(0, 8))
 
         # Foliage (how much grass, how detailed the trees) and the goal for
@@ -573,7 +575,8 @@ class App:
         self.more_menu.add_command(label="Share my save", command=lambda: self.save_actions().share())
         self.more_menu.add_command(label="Go back to a save backup…", command=lambda: self.save_actions().restore())
         self.more_menu.add_separator()
-        self.more_menu.add_command(label="Check for updates", command=lambda: self.check_update(manual=True))
+        self.more_menu.add_command(label="Updates and update logs (VODKA, mods)…", command=self.open_updates)
+        self.more_menu.add_command(label="Check for launcher updates", command=lambda: self.check_update(manual=True))
         if "VIctory Bogdy (AMD)" in ENGINES:
             self.more_menu.add_command(label="Update VIctory Bogdy (AMD)…", command=self.install_bogdy)
         self.more_menu.add_command(label="Game options…", command=lambda: options.open_window(self))
@@ -594,6 +597,9 @@ class App:
         self.check_update(then=self.after_update_check)
 
     def after_update_check(self):
+        self.auto_updates(then=self.after_auto_updates)
+
+    def after_auto_updates(self):
         if self.autoplay.get() and self.game.get() and not self.game_running():
             self.play()
             self.status.set(self.status.get() + "  (Starts by itself: turn off under More.)")
@@ -1110,11 +1116,7 @@ class App:
             done_names, errors = [], []
             for name, up in jobs:
                 try:
-                    dest = self.downloads_dir() / up["repo"].replace("/", "_")
-                    paths, _note, prepared = getmods.fetch(up["repo"], up["assets"], dest,
-                                                           lambda t, n=name: say(f"{n}: {t}"))
-                    say(f"Installing {name} {up['tag']}…")
-                    replace_mod_files(name, paths, prepared is not None)
+                    self.update_mod_now(name, up, say)
                     done_names.append((name, up))
                 except Exception as e:  # noqa: BLE001 - shown to the user
                     errors.append(f"{name}: {e}")
@@ -1136,6 +1138,84 @@ class App:
             elif ok:
                 messagebox.showinfo("Update mods", f"Updated {ok}.\n\nThe old files are in the trash "
                                     "if you need them. The new version loads next time you press Play.")
+        threading.Thread(target=work, daemon=True).start()
+
+    def update_mod_now(self, name, up, say=lambda text: None):
+        """Downloads release `up` (from getmods.check_update, with 'repo')
+        of mod `name` and puts it in place. Worker thread; no dialogs."""
+        dest = self.downloads_dir() / up["repo"].replace("/", "_")
+        paths, _note, prepared = getmods.fetch(up["repo"], up["assets"], dest, lambda t: say(f"{name}: {t}"))
+        say(f"Installing {name} {up['tag']}…")
+        replace_mod_files(name, paths, prepared is not None)
+
+    # ---- the Updates window and automatic updates
+    def vodka_bin(self):
+        """VODKA's bin folder (larp.exe, shader-replace), or None."""
+        e = ENGINES.get("VODKA")
+        return e["mods"].parent if e and e["mods"].parent.is_dir() else None
+
+    @staticmethod
+    def has_larp():
+        return "larp" in ENGINES and ENGINES["larp"]["script"].exists()
+
+    def open_updates(self, items=None, updated=()):
+        updates.UpdatesWindow(self, items, updated)
+
+    def note_updates(self, items):
+        """Marks mods with a newer release in the mod list."""
+        self.mod_updates = {it["name"]: it["info"] for it in items
+                            if it["kind"] == "mod" and it["newer"] and it["info"]}
+        self.refresh(select=self.selected())
+
+    def after_updates(self, done):
+        """Records what an update installed (main thread)."""
+        for it in done:
+            if it["kind"] == "mod":
+                self.state.setdefault("mod_versions", {})[it["name"]] = {
+                    "tag": it["info"]["tag"], "assets": [a["name"] for a in it["info"]["assets"]]}
+                self.mod_updates.pop(it["name"], None)
+        self.refresh(select=self.selected())
+        if done:
+            self.status.set("Updated " + ", ".join(f"{it['name']} {it['newest']}" for it in done) + ".")
+
+    def auto_updates(self, then):
+        """On open: checks VODKA and the mods (at most every few hours) and,
+        with automatic updates on, installs what is newer; then shows what
+        changed. `then` always runs after."""
+        last = self.state.get("updates_checked", 0)
+        if time.time() - last < updates.CHECK_EVERY_S or self.game_running():
+            then()
+            return
+        auto = self.state.get("auto_update", True)
+        self.status.set("Checking VODKA and your mods for updates…")
+
+        def say(text):
+            self.root.after(0, lambda: self.status.set(text))
+
+        def work():
+            try:
+                items = updates.collect(self)
+            except Exception:  # noqa: BLE001 - a failed check must not stop the launcher
+                items = []
+            newer = [it for it in items if it["newer"]]
+            done, errors = updates.install(self, newer, say) if auto and newer else ([], [])
+            self.root.after(0, lambda: finished(items, newer, done, errors))
+
+        def finished(items, newer, done, errors):
+            self.state["updates_checked"] = time.time()
+            self.status.set("")
+            if items:
+                self.note_updates(items)
+            self.after_updates(done)
+            for it in done:
+                it["newer"], it["have"] = False, it["newest"]
+            if done or errors or (newer and not auto):
+                self.open_updates(items, done)
+                if errors:
+                    messagebox.showerror("Updates", "Not updated:\n\n" + "\n".join(errors))
+            elif not newer:
+                self.status.set("VODKA and your mods are up to date.")
+            then()
         threading.Thread(target=work, daemon=True).start()
 
     def replace_mod(self, name):

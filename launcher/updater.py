@@ -61,6 +61,26 @@ def check(current):
             "sha256": (asset.get("digest") or "").removeprefix("sha256:")}
 
 
+# VODKA's own files: an update of the launcher leaves them alone when the
+# VODKA installed (by the Updates window) is newer than the one it carries.
+VODKA_FILES = ("vodka/bin/larp.exe", "vodka/bin/shader-replace/", "vodka/bin/vodka-version.json")
+
+
+def _installed_vodka_is_newer(z, package_root):
+    import engineup
+    member = next((n for n in z.namelist() if n.endswith("/vodka/bin/" + engineup.VERSION_FILE)), None)
+    have = engineup.installed(Path(package_root) / "vodka" / "bin")
+    if not have:
+        return False
+    try:
+        packed = json.loads(z.read(member)) if member else {}
+    except (KeyError, ValueError):
+        packed = {}
+    if not packed.get("version"):
+        return True  # The update says nothing of its VODKA: keep the known one.
+    return engineup.parse(have["version"]) > engineup.parse(packed["version"])
+
+
 def _kept(rel):
     return any(rel == k or (k.endswith("/") and rel.startswith(k)) for k in KEEP)
 
@@ -79,12 +99,13 @@ def apply(update, package_root, launcher_dir):
         raise UpdateError("The update did not match its checksum; nothing was changed.")
     plan = []
     with zipfile.ZipFile(io.BytesIO(data)) as z:
+        keep_vodka = _installed_vodka_is_newer(z, package_root)
         for m in z.infolist():
             parts = PurePosixPath(m.filename).parts
             if m.is_dir() or len(parts) < 2 or ".." in parts or parts[-1] == ".keep":
                 continue
             rel = "/".join(parts[1:])  # Below the package's top folder.
-            if _kept(rel):
+            if _kept(rel) or (keep_vodka and rel.startswith(VODKA_FILES)):
                 continue
             if WINDOWS:
                 target = Path(package_root) / rel

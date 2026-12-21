@@ -69,8 +69,12 @@ In the launcher
     one plays it, the other rides along (F8 > Players, F6 takes a seat in
     their car). The host's launcher shares it on TCP port 7778.
   - Mods: Get mods, tick the ones you want, PLAY copies them in.
-    Update mods looks for newer versions (your mod settings are kept);
     Remove takes the selected mod out.
+  - Updates (button under the mod list, or More): VODKA and your mods,
+    with each one's update log. They update by themselves when the
+    launcher opens (at most every 6 hours; untick "Install updates
+    automatically" to be asked instead). Mod settings are kept; the
+    VODKA you had is kept too ("Go back to VODKA ...").
   - More > "Start the game when the launcher opens".
 
 Updates

@@ -79,6 +79,8 @@ def parse_repo(text):
 def latest_release(repo):
     """The newest release that has a mod file. None when there is none."""
     releases = gh_get(f"/repos/{repo}/releases", {"per_page": 10})
+    history = [{"tag": r.get("tag_name") or "", "date": (r.get("published_at") or "")[:10],
+                "notes": (r.get("body") or "").strip()} for r in releases if not r.get("draft")]
     for rel in releases:
         if rel.get("draft"):
             continue
@@ -96,6 +98,8 @@ def latest_release(repo):
                 "date": (rel.get("published_at") or "")[:10],
                 "prerelease": rel.get("prerelease", False),
                 "assets": assets,
+                "notes": (rel.get("body") or "").strip(),
+                "history": history,  # newest first, for update logs
             }
     return None
 
@@ -624,5 +628,12 @@ def check_update(repo, version, dest_dir):
         known = True
     else:
         newer, known = True, False
+    log = []
+    for h in rel["history"]:  # The notes of each release newer than the installed one.
+        if version.get("tag") and h["tag"] == version["tag"]:
+            break
+        log.append(f"# {h['tag']}  ({h['date']})\n\n{h['notes'] or '(no notes for this release)'}")
+        if not version.get("tag") or len(log) >= 6:
+            break
     return {"tag": rel["tag"], "date": rel["date"], "prerelease": rel["prerelease"], "assets": assets,
-            "newer": newer, "known": known}
+            "newer": newer, "known": known, "notes": "\n\n".join(log)}
