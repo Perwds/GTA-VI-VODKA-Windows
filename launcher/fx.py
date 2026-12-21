@@ -42,6 +42,7 @@ class Banner(tk.Canvas):
         self.w, self.h = 560, height
         self.running = True
         self.water = []  # Filled by _layout; the first tick can come before it.
+        self.y0 = 0
         try:
             self.img = {n: tk.PhotoImage(file=str(ASSETS / f"city_{n}.png"), master=self)
                         for n in ("sky", "back", "water", "front")}
@@ -56,17 +57,20 @@ class Banner(tk.Canvas):
         self.delete("all")
         self.water = []
         if self.img:
+            # Shorter than the picture: keep its bottom (skyline and water).
+            self.y0 = min(0, self.h - self.img["sky"].height())
             tw = self.img["sky"].width()
             self.x0 = (self.w - tw) // 2  # The skyline's left edge: the other layers line up with it.
             first = -((self.x0 + tw - 1) // tw)
             count = (self.w - self.x0) // tw + 2 - first
             for name in ("sky", "back"):
                 for i in range(first, first + count):
-                    self.create_image(self.x0 + i * tw, 0, image=self.img[name], anchor="nw")
-            self.water = [self.create_image(0, 0, image=self.img["water"], anchor="nw")
+                    self.create_image(self.x0 + i * tw, self.y0, image=self.img[name], anchor="nw")
+            self.water = [self.create_image(0, self.y0, image=self.img["water"], anchor="nw")
                           for _ in range(count + 1)]
-            self.create_image(self.x0, 0, image=self.img["front"], anchor="nw")
+            self.create_image(self.x0, self.y0, image=self.img["front"], anchor="nw")
             ax, ay = self.ANTENNA
+            ay += self.y0
             self.light = self.create_rectangle(self.x0 + ax - 2, ay - 2, self.x0 + ax + 4, ay + 4,
                                                fill="#ff2a6d", outline="")
         fam = ui.FAMILY or "TkDefaultFont"
@@ -104,7 +108,7 @@ class Banner(tk.Canvas):
         off = (self.t * self.SPEED) % tw
         start = self.x0 - ((self.x0 + tw - 1) // tw + 1) * tw
         for i, item in enumerate(self.water):
-            self.coords(item, round(start + i * tw + off), 0)
+            self.coords(item, round(start + i * tw + off), self.y0)
         # The antenna light: on for 0.6 s, off for 0.9 s.
         self.itemconfigure(self.light, state="normal" if (self.t % 1.5) < 0.6 else "hidden")
 

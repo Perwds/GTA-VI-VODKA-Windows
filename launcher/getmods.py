@@ -262,7 +262,7 @@ class GetModsWindow:
         self.app = app
         self.win = tk.Toplevel(app.root, bg=ui.BG)
         self.win.title("Get mods")
-        self.win.geometry("880x620")
+        ui.fit_size(self.win, 880, 620)
         self.results = {}
         self.catalogue = None
         self.github = False  # False: PortWatch catalogue. True: all of GitHub.

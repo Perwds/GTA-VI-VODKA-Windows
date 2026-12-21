@@ -82,6 +82,7 @@ def apply(root):
           foreground=[("disabled", MUTED)])
     s.configure("Link.TButton", background=BG, foreground=ACCENT, padding=(2, 2), font=font(10))
     s.map("Link.TButton", background=[("active", BG)], foreground=[("active", ACCENT_HOVER)])
+    s.configure("Tool.TButton", padding=(6, 8))  # A row of equal buttons: room for the text.
     s.configure("Seg.TButton", background=PANEL, foreground=MUTED, padding=(16, 6))
     s.map("Seg.TButton", background=[("active", HOVER)])
     s.configure("SegOn.TButton", background=ACCENT, foreground=ON_ACCENT, padding=(16, 6), font=font(11, "bold"))
@@ -124,6 +125,73 @@ def dialog(parent, title, width=None):
     body.pack(fill="both", expand=True)
     win.after(10, lambda: (win.geometry(""), win.grab_set()))
     return win, body
+
+
+def fit_size(win, width, height):
+    """Sets a window's size, made smaller when the screen is (laptops,
+    Windows display scaling)."""
+    w = min(width, win.winfo_screenwidth() - 40)
+    h = min(height, win.winfo_screenheight() - 90)
+    win.geometry(f"{w}x{h}")
+
+
+def scroll_page(parent, padding=0):
+    """A frame that fills `parent` and scrolls when its content is taller than
+    the room it gets (small screens, Windows display scaling). With room to
+    spare it stretches, so widgets packed with expand=True still grow."""
+    outer = ttk.Frame(parent)
+    outer.pack(fill="both", expand=True)
+    canvas = tk.Canvas(outer, highlightthickness=0, borderwidth=0, bg=BG)
+    sb = ttk.Scrollbar(outer, orient="vertical", command=canvas.yview)
+    canvas.configure(yscrollcommand=sb.set)
+    canvas.pack(side="left", fill="both", expand=True)
+    inner = ttk.Frame(canvas, padding=padding)
+    item = canvas.create_window(0, 0, window=inner, anchor="nw")
+    last = [None]
+
+    def fit(_=None):
+        try:
+            need, w, h = inner.winfo_reqheight(), canvas.winfo_width(), canvas.winfo_height()
+        except tk.TclError:
+            return
+        if (need, w, h) == last[0] or w < 10:
+            return
+        last[0] = (need, w, h)
+        full = max(need, h)
+        canvas.itemconfigure(item, width=w, height=full)
+        canvas.configure(scrollregion=(0, 0, w, full))
+        if need > h + 1:
+            if not sb.winfo_ismapped():
+                sb.pack(side="right", fill="y", before=canvas)
+        elif sb.winfo_ismapped():
+            sb.pack_forget()
+            canvas.yview_moveto(0)
+
+    def poll():  # Content height changes (wrapped text, new rows) send no event.
+        fit()
+        try:
+            canvas.after(300, poll)
+        except tk.TclError:
+            pass
+    canvas.bind("<Configure>", fit)
+    poll()
+
+    def wheel(event):
+        if not sb.winfo_ismapped():
+            return
+        w = event.widget
+        if not isinstance(w, tk.Misc) or isinstance(w, (ttk.Treeview, tk.Text, tk.Listbox)):
+            return  # Those scroll themselves.
+        try:
+            if w.winfo_toplevel() is not outer.winfo_toplevel() or not str(w).startswith(str(outer)):
+                return
+        except tk.TclError:
+            return
+        step = -1 if getattr(event, "num", 0) == 4 or getattr(event, "delta", 0) > 0 else 1
+        canvas.yview_scroll(step * 3, "units")
+    for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+        outer.bind_all(seq, wheel, add="+")
+    return inner
 
 
 def scrolled_tree(parent, **kw):

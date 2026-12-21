@@ -100,7 +100,7 @@ def open_window(app, path, write_settings, on_saved=None):
         return None
     entries = parse(path)
     win, body = ui.dialog(app.root, "All settings")
-    win.geometry("900x680")
+    ui.fit_size(win, 900, 680)
     ttk.Label(body, text="All settings", style="Title.TLabel").pack(anchor="w")
     ttk.Label(body, style="Small.TLabel", wraplength=840, justify="left", text=(
         "Every graphics and game setting VODKA has, as in the F10 menu. \"default\" keeps the game's own value. "

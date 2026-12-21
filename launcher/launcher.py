@@ -38,7 +38,7 @@ import ui
 WINDOWS = sys.platform == "win32"
 NO_WINDOW = 0x08000000 if WINDOWS else 0  # CREATE_NO_WINDOW
 
-VERSION = "1.10.1"  # Raise it with each release on GitHub (Perwds/GTA-VI-VODKA-Windows).
+VERSION = "1.10.2"  # Raise it with each release on GitHub (Perwds/GTA-VI-VODKA-Windows).
 HOME = Path.home()
 ROOT = Path(__file__).resolve().parent
 LIBRARY = ROOT / "library"
@@ -433,20 +433,26 @@ class App:
         self.server = None
         self.story_share = None
         root.title(f"GTA VI Launcher {VERSION}")
-        root.geometry("640x880")
-        root.minsize(520, 700)
+        # Fit the screen: Windows display scaling (125%, 150%) leaves far fewer
+        # pixels than 880 on many laptops. The banner gives up height first;
+        # the middle scrolls if it still doesn't fit; PLAY stays in view.
+        height = max(480, min(940, root.winfo_screenheight() - 90))
+        root.geometry(f"640x{height}")
+        root.minsize(520, min(560, height))
         ui.apply(root)
         fx.fade_in(root)
-        self.banner = fx.Banner(root, "GTA VI", f"VODKA LAUNCHER  ·  v{VERSION}")
+        self.banner = fx.Banner(root, "GTA VI", f"VODKA LAUNCHER  ·  v{VERSION}",
+                                height=max(120, min(240, height - 700)))
         self.banner.pack(fill="x")
+        footer = ttk.Frame(root, padding=(22, 10, 22, 14))
+        footer.pack(side="bottom", fill="x")
 
         self.engine = tk.StringVar(value=self.state.get("engine", "VODKA"))
         self.game = tk.StringVar(value=self.state.get("game", DEFAULTS["game"]))
         self.no_mods = tk.BooleanVar(value=self.state.get("no_mods", False))
         self.mod_updates = {}  # name -> newer release found by "Update mods"
 
-        page = ttk.Frame(root, padding=(22, 18, 22, 18))
-        page.pack(fill="both", expand=True)
+        page = ui.scroll_page(root, padding=(22, 18, 22, 6))
 
         # Header: title and which version to start.
         head = ttk.Frame(page)
@@ -470,11 +476,11 @@ class App:
 
         # Mods: a checklist. Click to turn on or off; right-click for more.
         bar = ttk.Frame(page)
-        bar.pack(fill="x", pady=(20, 6))
+        bar.pack(fill="x", pady=(14, 6))
         ttk.Label(bar, text="Your mods", style="Heading.TLabel").pack(side="left")
         self.count = tk.StringVar()
         ttk.Label(bar, textvariable=self.count, style="Muted.TLabel").pack(side="right")
-        box, self.tree = ui.scrolled_tree(page, show="tree", selectmode="browse")
+        box, self.tree = ui.scrolled_tree(page, show="tree", selectmode="browse", height=5)
         box.pack(fill="both", expand=True)
         self.tree.column("#0", width=400)
         self.tree.bind("<ButtonRelease-1>", self.on_click)
@@ -483,63 +489,68 @@ class App:
         self.tree.bind("<Delete>", lambda e: self.remove())
         under = ttk.Frame(page)
         under.pack(fill="x", pady=(6, 0))
-        ttk.Label(under, text="Click a mod to turn it on or off. Right-click for more.",
+        ttk.Label(under, text="Click to turn on or off. Right-click for more.",
                   style="Small.TLabel").pack(side="left")
         ttk.Button(under, text="🗑  Remove", command=self.remove).pack(side="right")
         self.update_btn = ttk.Button(under, text="⟳  Update mods", command=self.check_mod_updates)
         self.update_btn.pack(side="right", padx=(0, 8))
 
-        # Foliage: how much grass and how detailed the trees are.
+        # Foliage (how much grass, how detailed the trees) and the goal for
+        # PC tuning share a row; the tools below are four equal buttons, so
+        # the page stays 596 px wide whatever the font.
         fol = ttk.Frame(page)
-        fol.pack(fill="x", pady=(16, 0))
+        fol.pack(fill="x", pady=(14, 0))
         ttk.Label(fol, text="Foliage", style="Heading.TLabel").pack(side="left")
         fseg = ttk.Frame(fol, style="Panel.TFrame", padding=3)
-        fseg.pack(side="left", padx=(14, 0))
+        fseg.pack(side="left", padx=(10, 0))
         self.foliage = tk.StringVar(value=self.state.get("foliage", "Full"))
         if self.foliage.get() not in FOLIAGE:
             self.foliage.set("Full")
         self.foliage_buttons = {}
         for name in FOLIAGE:
-            b = ttk.Button(fseg, text=name, command=lambda n=name: self.set_foliage(n))
+            b = ttk.Button(fseg, text=name, width=0, command=lambda n=name: self.set_foliage(n))
             b.pack(side="left")
             self.foliage_buttons[name] = b
-        self.foliage_hint = ttk.Label(fol, style="Small.TLabel")
-        self.foliage_hint.pack(side="left", padx=(12, 0))
-        self.paint_foliage()
-        opt = ttk.Frame(page)
-        opt.pack(fill="x", pady=(12, 0))
-        ttk.Label(opt, text="Aim for", style="Heading.TLabel").pack(side="left")
         self.goal = tk.StringVar(value=self.state.get("goal", "Balanced"))
         if self.goal.get() not in pcinfo.GOALS:
             self.goal.set("Balanced")
-        goal_box = ttk.Combobox(opt, textvariable=self.goal, values=list(pcinfo.GOALS), state="readonly", width=12)
-        goal_box.pack(side="left", padx=(12, 8))
+        goal_box = ttk.Combobox(fol, textvariable=self.goal, values=list(pcinfo.GOALS), state="readonly", width=11)
+        goal_box.pack(side="right")
         goal_box.bind("<<ComboboxSelected>>", lambda e: (self.state.__setitem__("goal", self.goal.get()),
                                                          self.tune(force=True)))
-        ttk.Button(opt, text="⚡  Optimize for my PC", command=lambda: self.tune(force=True)).pack(side="left")
-        ttk.Button(opt, text="👥  Play together", command=lambda: together.open_window(self, REVIVED)).pack(side="right")
-        ttk.Button(opt, text="⚙  Game options", command=lambda: options.open_window(self)).pack(side="right", padx=(0, 8))
-        ttk.Button(opt, text="🎛  All settings", command=self.open_all_settings).pack(side="right", padx=(0, 8))
+        ttk.Label(fol, text="Aim for", style="Heading.TLabel").pack(side="right", padx=(0, 10))
+        self.foliage_hint = ttk.Label(page, style="Small.TLabel", wraplength=580)
+        self.foliage_hint.pack(anchor="w", pady=(4, 0))
+        self.paint_foliage()
+        tools = ttk.Frame(page)
+        tools.pack(fill="x", pady=(12, 0))
+        for col, (text, cmd) in enumerate((
+                ("⚡ Optimize", lambda: self.tune(force=True)),
+                ("🎛 All settings", self.open_all_settings),
+                ("⚙ Game options", lambda: options.open_window(self)),
+                ("👥 Play together", lambda: together.open_window(self, REVIVED)))):
+            tools.columnconfigure(col, weight=1, uniform="tools")
+            ttk.Button(tools, text=text, width=0, style="Tool.TButton", command=cmd).grid(row=0, column=col, sticky="ew",
+                                                           padx=(0 if col == 0 else 6, 0))
         summary = (self.state.get("tuned") or {}).get("summary", "")
         self.tuned_text = tk.StringVar(value=("Set for this PC: " + summary) if summary else
                                        "Optimize checks your graphics card, CPU and RAM and picks the fastest settings.")
-        ttk.Label(page, textvariable=self.tuned_text, style="Small.TLabel", wraplength=600).pack(anchor="w", pady=(6, 0))
+        ttk.Label(page, textvariable=self.tuned_text, style="Small.TLabel", wraplength=580).pack(anchor="w", pady=(8, 0))
         self.together_text = tk.StringVar()
-        ttk.Label(page, textvariable=self.together_text, style="Small.TLabel", wraplength=600).pack(anchor="w")
+        ttk.Label(page, textvariable=self.together_text, style="Small.TLabel", wraplength=580).pack(anchor="w")
         self.paint_together()
 
         # Bottom: get mods, the rest under More, and Play.
-        bottom = ttk.Frame(page)
-        bottom.pack(fill="x", pady=(16, 0))
+        bottom = ttk.Frame(footer)
+        bottom.pack(fill="x")
         ttk.Button(bottom, text="＋  Get mods", command=self.get_mods).pack(side="left")
-        ttk.Button(bottom, text="👕  Clothes & hotkeys", command=self.open_clothes).pack(side="left", padx=(8, 0))
         more = ttk.Button(bottom, text="More  ▾", command=lambda: self.show_more(more))
         more.pack(side="left", padx=8)
         self.play_btn = ttk.Button(bottom, text="▶   PLAY", style="Play.TButton", command=self.play)
         self.play_pulse = fx.Pulse(root, "Play.TButton")
         self.play_btn.pack(side="right")
         self.status = tk.StringVar(value="")
-        ttk.Label(page, textvariable=self.status, style="Small.TLabel", wraplength=500).pack(anchor="w", pady=(10, 0))
+        ttk.Label(footer, textvariable=self.status, style="Small.TLabel", wraplength=580).pack(anchor="w", pady=(8, 0))
 
         self.more_menu = tk.Menu(root, tearoff=False)
         self.more_menu.add_command(label="Add mods from Downloads…", command=self.add_from_downloads)
