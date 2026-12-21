@@ -11,6 +11,10 @@ follows, debug symbols stripped:
 
 The F10 menu is VODKA's own (redesigned upstream in 0.8.0).
 
+bin\shader-replace is VODKA's own, taken unchanged from the official
+v0.8.1 release (vodka-win64.zip, SHA-256 e12bd35a...0de040): its shaders are
+compiled with Microsoft's Windows compiler, which VODKA tests with.
+
 The changes are in source-changes\vodka-changes.patch (apply to the
 tag above with: patch -p1 < vodka-changes.patch).
 
