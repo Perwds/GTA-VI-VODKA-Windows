@@ -520,49 +520,28 @@ class GetModsWindow:
                 messagebox.showerror("Install mod", "Tick at least one file.", parent=dlg)
                 return
             dlg.destroy()
-            self.download_and_add(meta["repo"], chosen)
+            self.download_and_add(meta["repo"], chosen, rel["tag"])
         ttk.Button(btns, text="Install", style="Accent.TButton", command=go).pack(side="right")
         ttk.Button(btns, text="Cancel", command=dlg.destroy).pack(side="right", padx=8)
         ttk.Button(btns, text="View page", style="Link.TButton",
                    command=lambda: webbrowser.open(f"https://github.com/{meta['repo']}")).pack(side="left")
 
-    def download_and_add(self, repo, assets):
+    def download_and_add(self, repo, assets, tag=None):
         dest_dir = self.app.downloads_dir() / repo.replace("/", "_")
 
-        def work():
-            dest_dir.mkdir(parents=True, exist_ok=True)
-            paths = []
-            for asset in assets:
-                def progress(done, total, name=asset["name"]):
-                    text = f"Downloading {name}: {human_size(done)}" + (f" of {human_size(total)}" if total else "")
-                    self.win.after(0, lambda: self.status.set(text))
-                dest = dest_dir / Path(asset["name"]).name
-                download(asset["url"], dest, progress)
-                paths.append(dest)
-            return paths
-
-        def work_and_prepare():
-            paths = work()
-            recipe = RECIPES.get(repo)
-            if not recipe:
-                return paths, None, None
-            stage = dest_dir / "prepared"
-            if stage.exists():
-                import shutil
-                shutil.rmtree(stage)
-            stage.mkdir()
-            note = recipe(paths, stage)
-            return stage, note, stage
+        def progress(text):
+            self.win.after(0, lambda: self.status.set(text))
 
         def done(result):
             paths, note, prepared = result
             self.status.set("")
             name = repo.split("/", 1)[1]
-            if self.app.add(paths, name=name, source=f"https://github.com/{repo}", prepared=prepared is not None):
+            if self.app.add(paths, name=name, source=f"https://github.com/{repo}", prepared=prepared is not None,
+                            version={"tag": tag, "assets": [a["name"] for a in assets]}):
                 self.status.set(f"Installed {name}. It is ticked and loads next time you press Play. " + (note or ""))
                 if note:
                     messagebox.showinfo("Installed", f"{name} is installed.\n\n{note}", parent=self.win)
-        self.background(work_and_prepare, done, "Downloading…")
+        self.background(lambda: fetch(repo, assets, dest_dir, progress), done, "Downloading…")
 
 
 def default_ticks(assets):
@@ -573,3 +552,77 @@ def default_ticks(assets):
     if any(loose):
         return loose
     return [i == 0 for i in range(len(assets))]
+
+
+# ---- downloading a release, and updating a mod that came from one.
+def fetch(repo, assets, dest_dir, say=None):
+    """Downloads `assets` into dest_dir (files of older versions there are
+    removed) and lays them out with the repo's recipe, if it has one.
+    Returns (paths or prepared folder, note, prepared folder or None)."""
+    import shutil
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    wanted = {Path(a["name"]).name for a in assets}
+    for old in dest_dir.iterdir():
+        if old.is_file() and old.name not in wanted:
+            old.unlink()
+    paths = []
+    for asset in assets:
+        def progress(done, total, name=asset["name"]):
+            if say:
+                say(f"Downloading {name}: {human_size(done)}" + (f" of {human_size(total)}" if total else ""))
+        dest = dest_dir / Path(asset["name"]).name
+        download(asset["url"], dest, progress)
+        paths.append(dest)
+    recipe = RECIPES.get(repo)
+    if not recipe:
+        return paths, None, None
+    stage = dest_dir / "prepared"
+    if stage.exists():
+        shutil.rmtree(stage)
+    stage.mkdir()
+    note = recipe(paths, stage)
+    return stage, note, stage
+
+
+def repo_of(source):
+    """owner/name from a mod's GitHub page, else None."""
+    return parse_repo(source) if source and "github.com/" in source else None
+
+
+def _shape(name):
+    """A release file's name without its version, to find the same file in a
+    newer release: Menyoo-DX12-v4.3.1-Windows-x64.zip -> menyoo-dx#-v#.#.#-windows-x#.zip."""
+    return re.sub(r"\d+", "#", name.lower())
+
+
+def pick_assets(rel, had):
+    """The files of release `rel` that match the ones installed before (names
+    in `had`), else the ones the install window ticks first."""
+    shapes = {_shape(n) for n in had}
+    same = [a for a in rel["assets"] if a["name"] in had or _shape(a["name"]) in shapes]
+    if same:
+        return same
+    return [a for a, on in zip(rel["assets"], default_ticks(rel["assets"])) if on]
+
+
+def check_update(repo, version, dest_dir):
+    """Compares a mod with its newest release. `version` is what the launcher
+    recorded at install ({"tag", "assets"}), possibly empty for mods added
+    before it recorded one: then the files kept in dest_dir decide.
+    Returns {"tag", "date", "assets", "newer", "known"}; None without a release."""
+    rel = latest_release(repo)
+    if not rel:
+        return None
+    version = version or {}
+    kept = {p.name: p.stat().st_size for p in dest_dir.iterdir() if p.is_file()} if dest_dir.is_dir() else {}
+    had = version.get("assets") or list(kept)
+    assets = pick_assets(rel, had)
+    if version.get("tag"):
+        newer, known = version["tag"] != rel["tag"], True
+    elif kept:
+        newer = not all(kept.get(a["name"]) == a["size"] for a in assets)
+        known = True
+    else:
+        newer, known = True, False
+    return {"tag": rel["tag"], "date": rel["date"], "prerelease": rel["prerelease"], "assets": assets,
+            "newer": newer, "known": known}

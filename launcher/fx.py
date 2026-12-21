@@ -41,6 +41,7 @@ class Banner(tk.Canvas):
         self.t = 0.0
         self.w, self.h = 560, height
         self.running = True
+        self.water = []  # Filled by _layout; the first tick can come before it.
         try:
             self.img = {n: tk.PhotoImage(file=str(ASSETS / f"city_{n}.png"), master=self)
                         for n in ("sky", "back", "water", "front")}

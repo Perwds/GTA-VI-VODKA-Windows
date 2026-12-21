@@ -38,7 +38,7 @@ import ui
 WINDOWS = sys.platform == "win32"
 NO_WINDOW = 0x08000000 if WINDOWS else 0  # CREATE_NO_WINDOW
 
-VERSION = "1.9.0"  # Raise it with each release on GitHub (Perwds/GTA-VI-VODKA-Windows).
+VERSION = "1.10.0"  # Raise it with each release on GitHub (Perwds/GTA-VI-VODKA-Windows).
 HOME = Path.home()
 ROOT = Path(__file__).resolve().parent
 LIBRARY = ROOT / "library"
@@ -301,6 +301,35 @@ def import_mod(paths, name=None, prepared=False):
     return dest.name
 
 
+SETTINGS_EXTS = (".ini", ".cfg", ".json", ".toml", ".yaml", ".yml", ".xml")
+
+
+def replace_mod_files(name, paths, prepared):
+    """Puts a newer version of library mod `name` in place. Files the player
+    may have changed (settings: SETTINGS_EXTS) and files only the old version
+    has (saved outfits, presets) are kept; the old folder goes to the trash."""
+    old = LIBRARY / name
+    new_name = import_mod(paths, name + " (new)", prepared)
+    new = LIBRARY / new_name
+    try:
+        for rel in mod_files(old) if old.is_dir() else []:
+            p, target = old / rel, new / rel
+            if not target.exists() or p.suffix.lower() in SETTINGS_EXTS:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(p, target)
+        if old.is_dir():
+            backup = unique_dir(ROOT / "old-mods" / name)
+            backup.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(old), backup)
+            if not App.trash(backup):
+                shutil.rmtree(backup, ignore_errors=True)
+        shutil.move(str(new), old)
+    except Exception:
+        if new.exists() and old.exists():
+            shutil.rmtree(new, ignore_errors=True)
+        raise
+
+
 def file_stamp(path):
     st = path.stat()
     return [st.st_size, st.st_mtime_ns]
@@ -414,6 +443,7 @@ class App:
         self.engine = tk.StringVar(value=self.state.get("engine", "VODKA"))
         self.game = tk.StringVar(value=self.state.get("game", DEFAULTS["game"]))
         self.no_mods = tk.BooleanVar(value=self.state.get("no_mods", False))
+        self.mod_updates = {}  # name -> newer release found by "Update mods"
 
         page = ttk.Frame(root, padding=(22, 18, 22, 18))
         page.pack(fill="both", expand=True)
@@ -451,8 +481,13 @@ class App:
         self.tree.bind("<space>", lambda e: self.toggle())
         self.tree.bind("<Button-3>", self.on_right_click)
         self.tree.bind("<Delete>", lambda e: self.remove())
-        ttk.Label(page, text="Click a mod to turn it on or off. Right-click for more.",
-                  style="Small.TLabel").pack(anchor="w", pady=(6, 0))
+        under = ttk.Frame(page)
+        under.pack(fill="x", pady=(6, 0))
+        ttk.Label(under, text="Click a mod to turn it on or off. Right-click for more.",
+                  style="Small.TLabel").pack(side="left")
+        ttk.Button(under, text="🗑  Remove", command=self.remove).pack(side="right")
+        self.update_btn = ttk.Button(under, text="⟳  Update mods", command=self.check_mod_updates)
+        self.update_btn.pack(side="right", padx=(0, 8))
 
         # Foliage: how much grass and how detailed the trees are.
         fol = ttk.Frame(page)
@@ -736,7 +771,9 @@ class App:
         for name in names:
             on = self.state["enabled"].get(name, False)
             on_count += on
-            self.tree.insert("", "end", iid=name, text=f"   {name}",
+            up = self.mod_updates.get(name)
+            label = f"   {name}" + (f"   ·   update {up['tag']}" if up else "")
+            self.tree.insert("", "end", iid=name, text=label,
                              image=self.box_on if on else self.box_off, tags=() if on else ("muted",))
         if not names:
             self.tree.insert("", "end", iid="__empty__", text="  No mods yet. Press  ＋ Get mods  to find some.",
@@ -789,6 +826,9 @@ class App:
             m.add_command(label="Open project page", command=lambda: getmods.webbrowser.open(source))
         m.add_command(label="Show files", command=lambda: self.open_path(LIBRARY / row))
         m.add_separator()
+        if getmods.repo_of(source):
+            m.add_command(label="Update…", command=lambda: self.update_mod(row))
+        m.add_command(label="Replace with a newer file…", command=lambda: self.replace_mod(row))
         m.add_command(label="Remove…", command=self.remove)
         m.tk_popup(event.x_root, event.y_root)
 
@@ -799,7 +839,7 @@ class App:
             self.game.set(d)
             self.remember()
 
-    def add(self, path, name=None, source=None, prepared=False):
+    def add(self, path, name=None, source=None, prepared=False, version=None):
         if not path:
             return False
         try:
@@ -811,6 +851,8 @@ class App:
         self.state.setdefault("order", []).append(name)
         if source:
             self.state.setdefault("sources", {})[name] = source
+        if version:
+            self.state.setdefault("mod_versions", {})[name] = version
         for p in (path if isinstance(path, (list, tuple)) else [path]):
             self.mark_added(Path(p))
         self.status.set(f"Added '{name}'. It loads next time you press Play.")
@@ -934,24 +976,173 @@ class App:
         name = self.selected()
         if not name:
             return
-        if not messagebox.askyesno("Remove mod", f"Remove '{name}' from the library?\n\n"
-                                   "Its files are moved to the trash."):
+        if not name:
+            messagebox.showinfo("Remove mod", "Click a mod in the list first, then press Remove.")
             return
+        if not messagebox.askyesno("Remove mod", f"Remove '{name}'?\n\n"
+                                   "Its files are moved to the trash, and the next Play takes it out of the game."):
+            return
+        if not self.trash(LIBRARY / name):
+            messagebox.showerror("Remove mod", "Could not move it to the trash.")
+            return
+        repo = getmods.repo_of(self.state.get("sources", {}).get(name))
+        if repo:
+            shutil.rmtree(self.downloads_dir() / repo.replace("/", "_"), ignore_errors=True)
+        for key in ("enabled", "sources", "mod_versions"):
+            self.state.get(key, {}).pop(name, None)
+        self.mod_updates.pop(name, None)
+        self.status.set(f"Removed '{name}'.")
+        self.refresh()
+
+    @staticmethod
+    def trash(path):
+        """Moves a file or folder to the recycle bin / trash. True when done."""
         try:
             if WINDOWS:
-                target = str(LIBRARY / name).replace("'", "''")
+                target = str(path).replace("'", "''")
+                kind = "DeleteDirectory" if path.is_dir() else "DeleteFile"
                 subprocess.run(["powershell", "-NoProfile", "-Command",
                                 "Add-Type -AssemblyName Microsoft.VisualBasic; "
-                                "[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory("
+                                f"[Microsoft.VisualBasic.FileIO.FileSystem]::{kind}("
                                 f"'{target}', 'OnlyErrorDialogs', 'SendToRecycleBin')"],
                                check=True, creationflags=NO_WINDOW)
             else:
-                subprocess.run(["gio", "trash", str(LIBRARY / name)], check=True)
+                subprocess.run(["gio", "trash", str(path)], check=True)
         except (OSError, subprocess.CalledProcessError):
-            messagebox.showerror("Remove mod", "Could not move it to the trash.")
+            return False
+        return True
+
+    # ---- updating mods
+    def check_mod_updates(self):
+        """Asks GitHub for the newest release of every mod that came from one."""
+        sources = self.state.get("sources", {})
+        todo = {n: getmods.repo_of(sources.get(n)) for n in self.mods()}
+        todo = {n: r for n, r in todo.items() if r}
+        if not todo:
+            messagebox.showinfo("Update mods", "None of your mods came from a GitHub page, so the launcher can't "
+                                "look for newer versions.\n\nTo update one by hand, right-click it and choose "
+                                "'Replace with a newer file…'.")
             return
-        self.state["enabled"].pop(name, None)
-        self.refresh()
+        self.update_btn.configure(state="disabled")
+        self.status.set(f"Looking for updates to {len(todo)} mods…")
+
+        def work():
+            found, failed = {}, []
+            for name, repo in todo.items():
+                try:
+                    info = getmods.check_update(repo, self.state.get("mod_versions", {}).get(name),
+                                                self.downloads_dir() / repo.replace("/", "_"))
+                except getmods.GitHubError:
+                    failed.append(name)
+                    continue
+                if info and info["newer"]:
+                    found[name] = dict(info, repo=repo)
+            self.root.after(0, lambda: done(found, failed))
+
+        def done(found, failed):
+            self.update_btn.configure(state="normal")
+            self.mod_updates = found
+            self.refresh(select=self.selected())
+            no_source = [n for n in self.mods() if n not in todo]
+            extra = ("\n\nNot checked (no GitHub page): " + ", ".join(no_source)) if no_source else ""
+            extra += ("\n\nCould not reach GitHub for: " + ", ".join(failed)) if failed else ""
+            if not found:
+                self.status.set("All your mods are up to date.")
+                messagebox.showinfo("Update mods", f"All {len(todo) - len(failed)} checked mods are up to date."
+                                    + extra)
+                return
+            lines = "\n".join(f"•  {n}: {u['tag']}" + ("" if u["known"] else " (installed version unknown)")
+                               for n, u in found.items())
+            self.status.set(f"{len(found)} mod update(s) available.")
+            if messagebox.askyesno("Update mods", f"Newer versions:\n\n{lines}{extra}\n\nUpdate them now? "
+                                   "Your mod settings (.ini, .json and other config files) are kept."):
+                self.run_mod_updates(list(found))
+        threading.Thread(target=work, daemon=True).start()
+
+    def update_mod(self, name):
+        repo = getmods.repo_of(self.state.get("sources", {}).get(name))
+        if not repo:
+            return
+        self.status.set(f"Looking for a newer {name}…")
+
+        def work():
+            try:
+                info = getmods.check_update(repo, self.state.get("mod_versions", {}).get(name),
+                                            self.downloads_dir() / repo.replace("/", "_"))
+                self.root.after(0, lambda: done(info, ""))
+            except getmods.GitHubError as e:
+                self.root.after(0, lambda: done(None, str(e)))
+
+        def done(info, err):
+            self.status.set("")
+            if err or not info:
+                messagebox.showerror("Update mod", err or f"{repo} has no release to update from.")
+                return
+            if not info["newer"]:
+                if not messagebox.askyesno("Update mod", f"{name} is up to date ({info['tag']}).\n\n"
+                                           "Download it again anyway?"):
+                    return
+            self.mod_updates[name] = dict(info, repo=repo)
+            self.run_mod_updates([name])
+        threading.Thread(target=work, daemon=True).start()
+
+    def run_mod_updates(self, names):
+        jobs = [(n, self.mod_updates[n]) for n in names]
+        self.update_btn.configure(state="disabled")
+        self.play_btn.configure(state="disabled")
+
+        def say(text):
+            self.root.after(0, lambda: self.status.set(text))
+
+        def work():
+            done_names, errors = [], []
+            for name, up in jobs:
+                try:
+                    dest = self.downloads_dir() / up["repo"].replace("/", "_")
+                    paths, _note, prepared = getmods.fetch(up["repo"], up["assets"], dest,
+                                                           lambda t, n=name: say(f"{n}: {t}"))
+                    say(f"Installing {name} {up['tag']}…")
+                    replace_mod_files(name, paths, prepared is not None)
+                    done_names.append((name, up))
+                except Exception as e:  # noqa: BLE001 - shown to the user
+                    errors.append(f"{name}: {e}")
+            self.root.after(0, lambda: done(done_names, errors))
+
+        def done(done_names, errors):
+            self.update_btn.configure(state="normal")
+            self.play_btn.configure(state="normal")
+            for name, up in done_names:
+                self.state.setdefault("mod_versions", {})[name] = {
+                    "tag": up["tag"], "assets": [a["name"] for a in up["assets"]]}
+                self.mod_updates.pop(name, None)
+            self.refresh(select=self.selected())
+            ok = ", ".join(f"{n} {u['tag']}" for n, u in done_names)
+            self.status.set(("Updated " + ok + ". " if ok else "") + ("Some updates failed." if errors else ""))
+            if errors:
+                messagebox.showerror("Update mods", "Not updated:\n\n" + "\n".join(errors)
+                                     + ("\n\nUpdated: " + ok if ok else ""))
+            elif ok:
+                messagebox.showinfo("Update mods", f"Updated {ok}.\n\nThe old files are in the trash "
+                                    "if you need them. The new version loads next time you press Play.")
+        threading.Thread(target=work, daemon=True).start()
+
+    def replace_mod(self, name):
+        """Updates a mod by hand from a newer .zip, .dll or .asi file."""
+        path = filedialog.askopenfilename(
+            title=f"Newer version of {name}", initialdir=str(HOME / "Downloads"),
+            filetypes=[("Mod files", "*.zip *.dll *.asi"), ("All files", "*.*")])
+        if not path:
+            return
+        try:
+            replace_mod_files(name, [Path(path)], False)
+        except Exception as e:  # noqa: BLE001 - shown to the user
+            messagebox.showerror("Replace mod", str(e))
+            return
+        self.state.get("mod_versions", {}).pop(name, None)
+        self.mark_added(Path(path))
+        self.mod_updates.pop(name, None)
+        self.refresh(select=name)
+        self.status.set(f"Replaced {name} with {Path(path).name}. Your mod settings were kept.")
 
     def open_path(self, path):
         if path == LIBRARY:

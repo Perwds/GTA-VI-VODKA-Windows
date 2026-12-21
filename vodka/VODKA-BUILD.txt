@@ -1,11 +1,7 @@
-VODKA 0.7.1 (by skuza), a fork of larp, built for Windows x64 with MinGW from
-https://github.com/skuza-oss/vodka (branch main, archive commit
-0585b4086b34ce767e0e2e16274ddab240ceba9a), CHANGED as follows, debug symbols
-stripped:
+VODKA 0.8.1 (by skuza), a fork of larp, built for Windows x64 with MinGW from
+https://github.com/skuza-oss/vodka (tag v0.8.1, commit 39e83c8), CHANGED as
+follows, debug symbols stripped:
 
-  - The F10 settings menu redrawn: the JetBrains Mono font (SIL OFL 1.1, see
-    JetBrainsMono-OFL.txt), the GTA VI Launcher's colours, plainer values and
-    hints, Left/Right change a value, Tab changes page, size fit to the screen.
   - apps/larp/build.rs: the MinGW build exports D3D12SDKVersion and
     D3D12SDKPath too (apps/larp/agility-exports.def), as the MSVC build does,
     so Windows loads the Agility SDK runtime from bin\D3D12.
@@ -13,9 +9,10 @@ stripped:
     seconds, else 2) sets how long closing waits for compiled shaders still
     being written to the cache.
 
+The F10 menu is VODKA's own (redesigned upstream in 0.8.0).
+
 The changes are in source-changes\vodka-changes.patch (apply to the
-commit above with: patch -p0 < vodka-changes.patch). The font's glyph
-file is made by source-changes\bake_font.py from JetBrainsMono-Medium.otf.
+tag above with: patch -p1 < vodka-changes.patch).
 
 VODKA and larp are free software under the GNU GPL v3: see LICENSE-VODKA.txt.
 bin\libstdc++-6.dll, libgcc_s_seh-1.dll and libwinpthread-1.dll: the GCC/MinGW

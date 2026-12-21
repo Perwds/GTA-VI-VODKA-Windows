@@ -69,6 +69,8 @@ In the launcher
     one plays it, the other rides along (F8 > Players, F6 takes a seat in
     their car). The host's launcher shares it on TCP port 7778.
   - Mods: Get mods, tick the ones you want, PLAY copies them in.
+    Update mods looks for newer versions (your mod settings are kept);
+    Remove takes the selected mod out.
   - More > "Start the game when the launcher opens".
 
 Updates
